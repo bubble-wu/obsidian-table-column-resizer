@@ -4,6 +4,8 @@
 
 一款 Obsidian 插件:拖拽表格边线即可调整 Markdown 表格的列宽——不需要代码块,不需要迁移,笔记保持纯 Markdown。
 
+**下载：** [在 Obsidian 中打开](https://obsidian.md/plugins?id=table-column-resizer) · [最新 Release](https://github.com/bubble-wu/obsidian-table-column-resizer/releases/latest)（`main.js`、`manifest.json`、`styles.css`）
+
 ![在阅读视图中拖拽调整表格列宽](screenshots/demo.gif)
 
 **作者**:[bubble](https://github.com/bubble-wu)

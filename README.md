@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md)
 
 An Obsidian plugin that lets you resize Markdown table columns by dragging their edges — no code blocks, no migration. Your notes stay plain Markdown.
 
+**Download:** [Open in Obsidian](https://obsidian.md/plugins?id=table-column-resizer) · [Latest release](https://github.com/bubble-wu/obsidian-table-column-resizer/releases/latest) (`main.js`, `manifest.json`, `styles.css`)
+
 ![Drag to resize table columns in reading view](screenshots/demo.gif)
 
 **Author**: [bubble](https://github.com/bubble-wu)
