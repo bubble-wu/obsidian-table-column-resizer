@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-table-column-resizer",
-	"version": "1.1.0",
+	"version": "1.1.1",
 	"description": "Drag to resize table columns in Obsidian reading view",
 	"main": "main.js",
 	"scripts": {

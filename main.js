@@ -33,6 +33,73 @@ var DEFAULT_SETTINGS = {
   minColumnWidth: 50,
   maxColumnWidth: 500
 };
+function parsePositiveWidth(value) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && Number.isFinite(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string" && /^[0-9]+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isInteger(parsed) && Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+function widthSettingError(value) {
+  return parsePositiveWidth(value) === null ? "Must be a positive integer." : void 0;
+}
+function assignWidthBound(settings, bound, value) {
+  const parsed = parsePositiveWidth(value);
+  if (parsed === null)
+    return false;
+  if (bound === "minColumnWidth") {
+    settings.minColumnWidth = parsed;
+    if (settings.maxColumnWidth < parsed)
+      settings.maxColumnWidth = parsed;
+  } else {
+    settings.maxColumnWidth = parsed;
+    if (settings.minColumnWidth > parsed)
+      settings.minColumnWidth = parsed;
+  }
+  return true;
+}
+function normalizeLoadedSettings(raw) {
+  const enabled = typeof (raw == null ? void 0 : raw.enabled) === "boolean" ? raw.enabled : DEFAULT_SETTINGS.enabled;
+  const parsedMin = parsePositiveWidth(raw == null ? void 0 : raw.minColumnWidth);
+  const parsedMax = parsePositiveWidth(raw == null ? void 0 : raw.maxColumnWidth);
+  let minColumnWidth = parsedMin != null ? parsedMin : DEFAULT_SETTINGS.minColumnWidth;
+  let maxColumnWidth = parsedMax != null ? parsedMax : DEFAULT_SETTINGS.maxColumnWidth;
+  if (minColumnWidth > maxColumnWidth) {
+    if (parsedMin !== null && parsedMax === null)
+      maxColumnWidth = parsedMin;
+    else if (parsedMin === null && parsedMax !== null)
+      minColumnWidth = parsedMax;
+    else if (parsedMin !== null && parsedMax !== null)
+      maxColumnWidth = parsedMin;
+  }
+  return { enabled, minColumnWidth, maxColumnWidth };
+}
+function widthLimitsWereRepaired(raw, settings) {
+  if (!raw)
+    return false;
+  if ("minColumnWidth" in raw && raw.minColumnWidth !== settings.minColumnWidth)
+    return true;
+  if ("maxColumnWidth" in raw && raw.maxColumnWidth !== settings.maxColumnWidth)
+    return true;
+  return false;
+}
+function embedLinkpath(src) {
+  var _a, _b;
+  const withoutSubpath = (_b = (_a = src.split("#")[0]) == null ? void 0 : _a.trim()) != null ? _b : "";
+  if (!withoutSubpath)
+    return "";
+  try {
+    return decodeURIComponent(withoutSubpath);
+  } catch (e) {
+    return withoutSubpath;
+  }
+}
+var ENABLE_DESC = "Drag column edges to resize tables in reading view. Turning this on or off applies immediately to tables already open.";
+var MIN_WIDTH_DESC = "Smallest allowed column width, in pixels. Must be a positive integer. If it exceeds the maximum, the maximum is raised to match.";
+var MAX_WIDTH_DESC = "Largest allowed column width, in pixels. Must be a positive integer. If it is below the minimum, the minimum is lowered to match.";
 var MAX_TABLE_ENTRIES_PER_FILE = 100;
 function setElementCss(el, styles) {
   if (typeof el.setCssStyles === "function") {
@@ -73,12 +140,15 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     };
   }
   async onload() {
-    var _a, _b;
+    var _a;
     const raw = await this.loadData();
     const data = raw != null ? raw : {};
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, (_a = data.settings) != null ? _a : {});
-    this.tableWidths = (_b = data.tableWidths) != null ? _b : {};
-    this.pruneStaleWidths();
+    this.settings = normalizeLoadedSettings(data.settings);
+    this.tableWidths = (_a = data.tableWidths) != null ? _a : {};
+    const removedWidths = this.pruneStaleWidths();
+    if (removedWidths || widthLimitsWereRepaired(data.settings, this.settings)) {
+      await this.saveSettings();
+    }
     this.registerMarkdownPostProcessor((element, context) => {
       this.processTables(element, context);
     });
@@ -204,7 +274,7 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
   pruneStaleWidths() {
     const ids = Object.keys(this.tableWidths);
     if (ids.length === 0)
-      return;
+      return false;
     const idsByFile = /* @__PURE__ */ new Map();
     for (const id of ids) {
       const sep = id.lastIndexOf("::");
@@ -229,18 +299,68 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
         removed = true;
       }
     });
-    if (removed) {
-      void this.saveData({ settings: this.settings, tableWidths: this.tableWidths });
-    }
+    return removed;
   }
   async saveSettings() {
     await this.saveData({ settings: this.settings, tableWidths: this.tableWidths });
   }
   async setEnabled(value) {
     this.settings.enabled = value;
-    if (!value)
+    if (value)
+      this.restoreHandlesInReadingViews();
+    else
       this.removeAllHandles();
     await this.saveSettings();
+  }
+  /**
+   * Reading view does not re-render when the toggle turns back on, so put
+   * handles and saved widths back on tables already in the DOM.
+   */
+  restoreHandlesInReadingViews() {
+    const seen = /* @__PURE__ */ new Set();
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      var _a, _b, _c;
+      const view = leaf.view;
+      if (!(view instanceof import_obsidian.MarkdownView) || view.getMode() !== "preview")
+        return;
+      const root = (_a = view.previewMode) == null ? void 0 : _a.containerEl;
+      if (!root)
+        return;
+      const hostPath = (_c = (_b = view.file) == null ? void 0 : _b.path) != null ? _c : "";
+      root.querySelectorAll("table").forEach((table) => {
+        if (seen.has(table))
+          return;
+        seen.add(table);
+        this.makeTableResizable(table, this.sourcePathForTable(table, hostPath));
+      });
+    });
+  }
+  /**
+   * Embeds render another note inside the host preview. Walk from the
+   * outermost embed inward so each link resolves against the file that
+   * contains it; otherwise saved widths would be looked up on the wrong note.
+   */
+  sourcePathForTable(table, hostPath) {
+    const embeds = [];
+    let node = table.parentElement;
+    while (node) {
+      if (node.classList.contains("markdown-embed"))
+        embeds.push(node);
+      node = node.parentElement;
+    }
+    let path = hostPath;
+    for (let i = embeds.length - 1; i >= 0; i--) {
+      const src = embeds[i].getAttribute("src");
+      if (!src)
+        continue;
+      const linkpath = embedLinkpath(src);
+      if (!linkpath)
+        continue;
+      const target = this.app.metadataCache.getFirstLinkpathDest(linkpath, path);
+      if (target)
+        path = target.path;
+    }
+    return path;
   }
   /** Make disabling take effect immediately instead of waiting for the next render. */
   removeAllHandles() {
@@ -258,7 +378,7 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
     return [
       {
         name: "Enable column resizing",
-        desc: "Drag column edges to resize tables in reading view.",
+        desc: ENABLE_DESC,
         control: {
           type: "toggle",
           key: "enabled",
@@ -267,22 +387,24 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
       },
       {
         name: "Minimum column width",
-        desc: "Smallest allowed column width, in pixels.",
+        desc: MIN_WIDTH_DESC,
         control: {
           type: "number",
           key: "minColumnWidth",
           defaultValue: DEFAULT_SETTINGS.minColumnWidth,
-          validate: (value) => value > 0 ? void 0 : "Must be a positive number."
+          step: 1,
+          validate: (value) => widthSettingError(value)
         }
       },
       {
         name: "Maximum column width",
-        desc: "Largest allowed column width, in pixels.",
+        desc: MAX_WIDTH_DESC,
         control: {
           type: "number",
           key: "maxColumnWidth",
           defaultValue: DEFAULT_SETTINGS.maxColumnWidth,
-          validate: (value) => value > 0 ? void 0 : "Must be a positive number."
+          step: 1,
+          validate: (value) => widthSettingError(value)
         }
       }
     ];
@@ -296,49 +418,54 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
         await this.plugin.setEnabled(Boolean(value));
         return;
       case "minColumnWidth":
-        this.plugin.settings.minColumnWidth = Number(value);
-        break;
       case "maxColumnWidth":
-        this.plugin.settings.maxColumnWidth = Number(value);
-        break;
+        await this.setWidthBound(key, value);
+        return;
       default:
         return;
     }
+  }
+  async setWidthBound(bound, value) {
+    const beforeMin = this.plugin.settings.minColumnWidth;
+    const beforeMax = this.plugin.settings.maxColumnWidth;
+    if (!assignWidthBound(this.plugin.settings, bound, value))
+      return;
+    const minChanged = this.plugin.settings.minColumnWidth !== beforeMin;
+    const maxChanged = this.plugin.settings.maxColumnWidth !== beforeMax;
+    if (!minChanged && !maxChanged)
+      return;
     await this.plugin.saveSettings();
+    const pairedChanged = bound === "minColumnWidth" ? maxChanged : minChanged;
+    if (!pairedChanged || typeof this.update !== "function")
+      return;
+    try {
+      this.update();
+    } catch (e) {
+    }
   }
   /** Legacy imperative settings UI for Obsidian versions before 1.13.0. */
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian.Setting(containerEl).setName("Enable column resizing").setDesc("Drag column edges to resize tables in reading view.").addToggle(
+    new import_obsidian.Setting(containerEl).setName("Enable column resizing").setDesc(ENABLE_DESC).addToggle(
       (toggle) => toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
         await this.plugin.setEnabled(value);
       })
     );
-    new import_obsidian.Setting(containerEl).setName("Minimum column width").setDesc("Smallest allowed column width, in pixels.").addText(
+    new import_obsidian.Setting(containerEl).setName("Minimum column width").setDesc(MIN_WIDTH_DESC).addText(
       (text) => text.setValue(String(this.plugin.settings.minColumnWidth)).onChange(async (value) => {
-        const parsed = Number.parseInt(value, 10);
-        if (!Number.isNaN(parsed) && parsed > 0) {
-          this.plugin.settings.minColumnWidth = parsed;
-          if (this.plugin.settings.maxColumnWidth < parsed) {
-            this.plugin.settings.maxColumnWidth = parsed;
-          }
-          await this.plugin.saveSettings();
-          this.display();
-        }
+        if (!assignWidthBound(this.plugin.settings, "minColumnWidth", value))
+          return;
+        await this.plugin.saveSettings();
+        this.display();
       })
     );
-    new import_obsidian.Setting(containerEl).setName("Maximum column width").setDesc("Largest allowed column width, in pixels.").addText(
+    new import_obsidian.Setting(containerEl).setName("Maximum column width").setDesc(MAX_WIDTH_DESC).addText(
       (text) => text.setValue(String(this.plugin.settings.maxColumnWidth)).onChange(async (value) => {
-        const parsed = Number.parseInt(value, 10);
-        if (!Number.isNaN(parsed) && parsed > 0) {
-          this.plugin.settings.maxColumnWidth = parsed;
-          if (this.plugin.settings.minColumnWidth > parsed) {
-            this.plugin.settings.minColumnWidth = parsed;
-          }
-          await this.plugin.saveSettings();
-          this.display();
-        }
+        if (!assignWidthBound(this.plugin.settings, "maxColumnWidth", value))
+          return;
+        await this.plugin.saveSettings();
+        this.display();
       })
     );
   }

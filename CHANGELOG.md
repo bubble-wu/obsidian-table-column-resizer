@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.1] - 2026-12-06
+
+### Fixed
+- Turning column resizing back on restores handles and saved widths on tables already open in reading view, including embedded notes
+- Minimum and maximum column width stay ordered. Raising the minimum above the maximum raises the maximum, and lowering the maximum below the minimum lowers the minimum. Values that are not positive integers are ignored, and invalid stored limits are repaired on load
+
+### Added
+- Simplified Chinese README, with the same install, update, and limitation sections as the English README
+
+### Changed
+- Documented that merged cells (`colspan` / `rowspan`) are not supported and that widths are applied by cell index
+- Install and update instructions now say to check for updates in Community plugins and to download release assets rather than the source archive
+
 ## [1.1.0] - 2026-10-05
 
 ### Added

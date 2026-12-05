@@ -1,4 +1,4 @@
-import { Plugin, MarkdownPostProcessorContext, PluginSettingTab, Setting, SettingDefinitionItem } from 'obsidian';
+import { Plugin, MarkdownPostProcessorContext, PluginSettingTab, Setting, SettingDefinitionItem, MarkdownView } from 'obsidian';
 
 interface PluginSettings {
 	enabled: boolean;
@@ -11,6 +11,90 @@ const DEFAULT_SETTINGS: PluginSettings = {
 	minColumnWidth: 50,
 	maxColumnWidth: 500,
 };
+
+type WidthBound = 'minColumnWidth' | 'maxColumnWidth';
+
+/** Positive finite integer pixel width, or null. Numeric strings must be base-10 digits only. */
+function parsePositiveWidth(value: unknown): number | null {
+	if (typeof value === 'number') {
+		return Number.isInteger(value) && Number.isFinite(value) && value > 0 ? value : null;
+	}
+	if (typeof value === 'string' && /^[0-9]+$/.test(value.trim())) {
+		const parsed = Number(value.trim());
+		return Number.isInteger(parsed) && Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+	}
+	return null;
+}
+
+function widthSettingError(value: unknown): string | undefined {
+	return parsePositiveWidth(value) === null ? 'Must be a positive integer.' : undefined;
+}
+
+/**
+ * Keep min <= max. Raising the minimum above the maximum raises the maximum;
+ * lowering the maximum below the minimum lowers the minimum.
+ * Returns false when value is not a positive finite integer.
+ */
+function assignWidthBound(settings: PluginSettings, bound: WidthBound, value: unknown): boolean {
+	const parsed = parsePositiveWidth(value);
+	if (parsed === null) return false;
+	if (bound === 'minColumnWidth') {
+		settings.minColumnWidth = parsed;
+		if (settings.maxColumnWidth < parsed) settings.maxColumnWidth = parsed;
+	} else {
+		settings.maxColumnWidth = parsed;
+		if (settings.minColumnWidth > parsed) settings.minColumnWidth = parsed;
+	}
+	return true;
+}
+
+/**
+ * Replace missing or invalid limits with defaults.
+ * When both stored limits are valid and min > max, raise max so the stored
+ * floor stays reachable. When only one side is valid, keep that side and
+ * pull the defaulted side in so it does not overwrite the stored bound.
+ */
+function normalizeLoadedSettings(raw: Partial<PluginSettings> | undefined): PluginSettings {
+	const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_SETTINGS.enabled;
+	const parsedMin = parsePositiveWidth(raw?.minColumnWidth);
+	const parsedMax = parsePositiveWidth(raw?.maxColumnWidth);
+	let minColumnWidth = parsedMin ?? DEFAULT_SETTINGS.minColumnWidth;
+	let maxColumnWidth = parsedMax ?? DEFAULT_SETTINGS.maxColumnWidth;
+
+	if (minColumnWidth > maxColumnWidth) {
+		if (parsedMin !== null && parsedMax === null) maxColumnWidth = parsedMin;
+		else if (parsedMin === null && parsedMax !== null) minColumnWidth = parsedMax;
+		else if (parsedMin !== null && parsedMax !== null) maxColumnWidth = parsedMin;
+	}
+
+	return { enabled, minColumnWidth, maxColumnWidth };
+}
+
+/** True when a stored limit was present and normalization changed it. */
+function widthLimitsWereRepaired(raw: Partial<PluginSettings> | undefined, settings: PluginSettings): boolean {
+	if (!raw) return false;
+	if ('minColumnWidth' in raw && raw.minColumnWidth !== settings.minColumnWidth) return true;
+	if ('maxColumnWidth' in raw && raw.maxColumnWidth !== settings.maxColumnWidth) return true;
+	return false;
+}
+
+/** Embed `src` may include a `#subpath` or percent-encoding. The link target does not. */
+function embedLinkpath(src: string): string {
+	const withoutSubpath = src.split('#')[0]?.trim() ?? '';
+	if (!withoutSubpath) return '';
+	try {
+		return decodeURIComponent(withoutSubpath);
+	} catch {
+		return withoutSubpath;
+	}
+}
+
+const ENABLE_DESC =
+	'Drag column edges to resize tables in reading view. Turning this on or off applies immediately to tables already open.';
+const MIN_WIDTH_DESC =
+	'Smallest allowed column width, in pixels. Must be a positive integer. If it exceeds the maximum, the maximum is raised to match.';
+const MAX_WIDTH_DESC =
+	'Largest allowed column width, in pixels. Must be a positive integer. If it is below the minimum, the minimum is lowered to match.';
 
 /** Upper bound on remembered tables per file; keeps data.json from growing without limit. */
 const MAX_TABLE_ENTRIES_PER_FILE = 100;
@@ -53,9 +137,12 @@ export default class TableColumnResizerPlugin extends Plugin {
 	async onload() {
 		const raw: unknown = await this.loadData();
 		const data = (raw ?? {}) as PluginData;
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings ?? {});
+		this.settings = normalizeLoadedSettings(data.settings);
 		this.tableWidths = data.tableWidths ?? {};
-		this.pruneStaleWidths();
+		const removedWidths = this.pruneStaleWidths();
+		if (removedWidths || widthLimitsWereRepaired(data.settings, this.settings)) {
+			await this.saveSettings();
+		}
 
 		this.registerMarkdownPostProcessor((element, context) => {
 			this.processTables(element, context);
@@ -180,8 +267,9 @@ export default class TableColumnResizerPlugin extends Plugin {
 
 	setColumnWidth(table: HTMLTableElement, columnIndex: number, width: number) {
 		const px = `${width}px`;
-		// row.cells is indexed by table column slot, so rows with a
-		// different number of cells (or spans) stay aligned correctly.
+		// `row.cells` is that row's list of cell elements, not visual column
+		// slots. Colspan/rowspan are not resolved; the width goes on the cell
+		// at this index in each row that has one.
 		Array.from(table.rows).forEach((row) => {
 			const cell = row.cells[columnIndex];
 			if (cell) {
@@ -226,9 +314,9 @@ export default class TableColumnResizerPlugin extends Plugin {
 	}
 
 	/** Drop saved widths for files that no longer exist, and cap entries per file. */
-	private pruneStaleWidths() {
+	private pruneStaleWidths(): boolean {
 		const ids = Object.keys(this.tableWidths);
-		if (ids.length === 0) return;
+		if (ids.length === 0) return false;
 
 		const idsByFile = new Map<string, string[]>();
 		for (const id of ids) {
@@ -255,9 +343,7 @@ export default class TableColumnResizerPlugin extends Plugin {
 			}
 		});
 
-		if (removed) {
-			void this.saveData({ settings: this.settings, tableWidths: this.tableWidths });
-		}
+		return removed;
 	}
 
 	async saveSettings() {
@@ -266,8 +352,54 @@ export default class TableColumnResizerPlugin extends Plugin {
 
 	async setEnabled(value: boolean) {
 		this.settings.enabled = value;
-		if (!value) this.removeAllHandles();
+		if (value) this.restoreHandlesInReadingViews();
+		else this.removeAllHandles();
 		await this.saveSettings();
+	}
+
+	/**
+	 * Reading view does not re-render when the toggle turns back on, so put
+	 * handles and saved widths back on tables already in the DOM.
+	 */
+	private restoreHandlesInReadingViews() {
+		const seen = new Set<HTMLTableElement>();
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			const view = leaf.view;
+			if (!(view instanceof MarkdownView) || view.getMode() !== 'preview') return;
+			const root = view.previewMode?.containerEl;
+			if (!root) return;
+			const hostPath = view.file?.path ?? '';
+			root.querySelectorAll<HTMLTableElement>('table').forEach((table) => {
+				if (seen.has(table)) return;
+				seen.add(table);
+				this.makeTableResizable(table, this.sourcePathForTable(table, hostPath));
+			});
+		});
+	}
+
+	/**
+	 * Embeds render another note inside the host preview. Walk from the
+	 * outermost embed inward so each link resolves against the file that
+	 * contains it; otherwise saved widths would be looked up on the wrong note.
+	 */
+	private sourcePathForTable(table: HTMLElement, hostPath: string): string {
+		const embeds: HTMLElement[] = [];
+		let node: HTMLElement | null = table.parentElement;
+		while (node) {
+			if (node.classList.contains('markdown-embed')) embeds.push(node);
+			node = node.parentElement;
+		}
+
+		let path = hostPath;
+		for (let i = embeds.length - 1; i >= 0; i--) {
+			const src = embeds[i].getAttribute('src');
+			if (!src) continue;
+			const linkpath = embedLinkpath(src);
+			if (!linkpath) continue;
+			const target = this.app.metadataCache.getFirstLinkpathDest(linkpath, path);
+			if (target) path = target.path;
+		}
+		return path;
 	}
 
 	/** Make disabling take effect immediately instead of waiting for the next render. */
@@ -289,7 +421,7 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 		return [
 			{
 				name: 'Enable column resizing',
-				desc: 'Drag column edges to resize tables in reading view.',
+				desc: ENABLE_DESC,
 				control: {
 					type: 'toggle',
 					key: 'enabled',
@@ -298,22 +430,24 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 			},
 			{
 				name: 'Minimum column width',
-				desc: 'Smallest allowed column width, in pixels.',
+				desc: MIN_WIDTH_DESC,
 				control: {
 					type: 'number',
 					key: 'minColumnWidth',
 					defaultValue: DEFAULT_SETTINGS.minColumnWidth,
-					validate: (value) => (value > 0 ? undefined : 'Must be a positive number.'),
+					step: 1,
+					validate: (value) => widthSettingError(value),
 				},
 			},
 			{
 				name: 'Maximum column width',
-				desc: 'Largest allowed column width, in pixels.',
+				desc: MAX_WIDTH_DESC,
 				control: {
 					type: 'number',
 					key: 'maxColumnWidth',
 					defaultValue: DEFAULT_SETTINGS.maxColumnWidth,
-					validate: (value) => (value > 0 ? undefined : 'Must be a positive number.'),
+					step: 1,
+					validate: (value) => widthSettingError(value),
 				},
 			},
 		];
@@ -329,15 +463,30 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 				await this.plugin.setEnabled(Boolean(value));
 				return;
 			case 'minColumnWidth':
-				this.plugin.settings.minColumnWidth = Number(value);
-				break;
 			case 'maxColumnWidth':
-				this.plugin.settings.maxColumnWidth = Number(value);
-				break;
+				await this.setWidthBound(key, value);
+				return;
 			default:
 				return;
 		}
+	}
+
+	private async setWidthBound(bound: WidthBound, value: unknown): Promise<void> {
+		const beforeMin = this.plugin.settings.minColumnWidth;
+		const beforeMax = this.plugin.settings.maxColumnWidth;
+		if (!assignWidthBound(this.plugin.settings, bound, value)) return;
+		const minChanged = this.plugin.settings.minColumnWidth !== beforeMin;
+		const maxChanged = this.plugin.settings.maxColumnWidth !== beforeMax;
+		if (!minChanged && !maxChanged) return;
 		await this.plugin.saveSettings();
+		const pairedChanged = bound === 'minColumnWidth' ? maxChanged : minChanged;
+		if (!pairedChanged || typeof this.update !== 'function') return;
+		try {
+			// Show the other limit moving. The value is already saved if this refresh fails.
+			this.update();
+		} catch {
+			// Ignore. Obsidian may call setControlValue when the tab is not on screen.
+		}
 	}
 
 	/** Legacy imperative settings UI for Obsidian versions before 1.13.0. */
@@ -347,7 +496,7 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Enable column resizing')
-			.setDesc('Drag column edges to resize tables in reading view.')
+			.setDesc(ENABLE_DESC)
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
 					await this.plugin.setEnabled(value);
@@ -356,39 +505,27 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Minimum column width')
-			.setDesc('Smallest allowed column width, in pixels.')
+			.setDesc(MIN_WIDTH_DESC)
 			.addText((text) =>
 				text
 					.setValue(String(this.plugin.settings.minColumnWidth))
 					.onChange(async (value) => {
-						const parsed = Number.parseInt(value, 10);
-						if (!Number.isNaN(parsed) && parsed > 0) {
-							this.plugin.settings.minColumnWidth = parsed;
-							if (this.plugin.settings.maxColumnWidth < parsed) {
-								this.plugin.settings.maxColumnWidth = parsed;
-							}
-							await this.plugin.saveSettings();
-							this.display();
-						}
+						if (!assignWidthBound(this.plugin.settings, 'minColumnWidth', value)) return;
+						await this.plugin.saveSettings();
+						this.display();
 					})
 			);
 
 		new Setting(containerEl)
 			.setName('Maximum column width')
-			.setDesc('Largest allowed column width, in pixels.')
+			.setDesc(MAX_WIDTH_DESC)
 			.addText((text) =>
 				text
 					.setValue(String(this.plugin.settings.maxColumnWidth))
 					.onChange(async (value) => {
-						const parsed = Number.parseInt(value, 10);
-						if (!Number.isNaN(parsed) && parsed > 0) {
-							this.plugin.settings.maxColumnWidth = parsed;
-							if (this.plugin.settings.minColumnWidth > parsed) {
-								this.plugin.settings.minColumnWidth = parsed;
-							}
-							await this.plugin.saveSettings();
-							this.display();
-						}
+						if (!assignWidthBound(this.plugin.settings, 'maxColumnWidth', value)) return;
+						await this.plugin.saveSettings();
+						this.display();
 					})
 			);
 	}

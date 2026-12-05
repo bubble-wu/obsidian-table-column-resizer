@@ -1,3 +1,5 @@
+English | [简体中文](README.zh-CN.md)
+
 # Table Column Resizer for Obsidian
 
 An Obsidian plugin that lets you resize Markdown table columns by dragging their edges — no code blocks, no migration. Your notes stay plain Markdown.
@@ -25,18 +27,20 @@ Your notes stay **standard Markdown pipe tables**. Nothing is embedded in your n
 - **Mouse & touch**: pointer-event based, works with mouse, touch and stylus
 - **Persistent**: widths are saved per table and restored across restarts
 - **Reading view**: works in reading view (Live Preview support is planned)
-- **Customizable limits**: set any minimum and maximum column width
+- **Customizable limits**: set a minimum and maximum column width
 - **Theme friendly**: styles are scoped to the resize handle and don't fight your theme
 
 ## Installation
 
-Install from the official directory (recommended, gets automatic updates): open <https://obsidian.md/plugins?id=table-column-resizer> and click **Open in Obsidian**, or in Obsidian go to Settings → Community plugins → Browse and search for "Table Column Resizer".
+Install from the official directory (recommended): open <https://obsidian.md/plugins?id=table-column-resizer> and click **Open in Obsidian**, or in Obsidian go to Settings → Community plugins → Browse and search for "Table Column Resizer".
+
+To update a directory-installed plugin, go to Settings → Community plugins → Current plugins and click **Check for updates**. If an update is available, click **Update** next to Table Column Resizer, or **Update all** to update all plugins.
 
 Or manually:
 
-1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/bubble-wu/obsidian-table-column-resizer/releases)
+1. Download the `main.js`, `manifest.json`, and `styles.css` assets from the [latest release](https://github.com/bubble-wu/obsidian-table-column-resizer/releases/latest). The **Source code (zip)** and **Source code (tar.gz)** archives are not the built plugin.
 2. Copy them into your vault: `.obsidian/plugins/table-column-resizer/`
-3. Enable the plugin in Settings → Community plugins
+3. Reload Obsidian, then enable the plugin in Settings → Community plugins
 
 ### Development
 
@@ -57,8 +61,8 @@ npm run build   # outputs main.js
    | Jane | 30  | LA   | Product manager |
    ```
 2. Switch to reading view (`Cmd/Ctrl + E`)
-3. Hover a header cell — a vertical handle appears on its right edge. Drag it to resize the column.
-4. Widths are saved when you release the mouse, and restored the next time the table is rendered.
+3. Drag the right edge of a header cell (except the last column) to resize that column. With a mouse, hover over the header cell to reveal the handle; with touch or a stylus, press and drag the same edge.
+4. Widths are saved when you finish dragging, and restored the next time the table is rendered.
 
 ## Settings
 
@@ -70,11 +74,16 @@ npm run build   # outputs main.js
 
 Widths are keyed by note path + table content: they survive restarts and edits elsewhere in the note, and reset if the table's content changes.
 
+Turning resizing on puts handles back on tables already open in reading view and restores their saved widths. Turning it off removes those handles immediately.
+
+Minimum and maximum width must be positive whole numbers of pixels. The minimum cannot exceed the maximum: if you set one past the other, the other limit is adjusted to match.
+
 ## Known limitations
 
 - Reading view only — Live Preview is not supported yet (planned)
-- Mouse-driven; touch dragging is not supported
-- Two byte-identical tables in the same note share their saved widths
+- The last column has no resize handle and cannot be resized directly
+- Tables with identical rendered text content in the same note share their saved widths
+- Merged cells are not supported. `colspan` and `rowspan` are ignored, and a width is applied by cell index (the cell at that position in each row), not by visual column slot
 
 ## License
 
