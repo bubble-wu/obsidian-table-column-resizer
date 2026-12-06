@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.2] - 2026-12-06
+
+### Fixed
+- Community review: `minAppVersion` stays 0.15.0. The settings tab no longer calls `SettingTab.update()`, which was added in Obsidian 1.13.0. When one width limit moves the other, that field is updated in the open settings tab.
+- Community review: changing a width limit no longer refreshes settings by calling deprecated `display()`. Obsidian 1.13 and later still use declarative settings (`getSettingDefinitions`). `display()` remains only so older app versions can open the settings tab.
+- Community review: the resize handle is created with `createDiv` instead of `createEl('div')`.
+- Community review: saved column widths are applied without the `Object.entries` cast the review flagged as an unsafe call.
+
 ## [1.1.1] - 2026-12-06
 
 ### Fixed

@@ -97,9 +97,22 @@ function embedLinkpath(src) {
     return withoutSubpath;
   }
 }
+var ENABLE_NAME = "Enable column resizing";
+var MIN_WIDTH_NAME = "Minimum column width";
+var MAX_WIDTH_NAME = "Maximum column width";
 var ENABLE_DESC = "Drag column edges to resize tables in reading view. Turning this on or off applies immediately to tables already open.";
 var MIN_WIDTH_DESC = "Smallest allowed column width, in pixels. Must be a positive integer. If it exceeds the maximum, the maximum is raised to match.";
 var MAX_WIDTH_DESC = "Largest allowed column width, in pixels. Must be a positive integer. If it is below the minimum, the minimum is lowered to match.";
+function widthControlName(bound) {
+  return bound === "minColumnWidth" ? MIN_WIDTH_NAME : MAX_WIDTH_NAME;
+}
+function writeInputValue(el, value) {
+  if (el.tagName !== "INPUT")
+    return;
+  const field = el;
+  if (field.value !== value)
+    field.value = value;
+}
 var MAX_TABLE_ENTRIES_PER_FILE = 100;
 function setElementCss(el, styles) {
   if (typeof el.setCssStyles === "function") {
@@ -118,6 +131,8 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     this.currentColumn = -1;
     this.startX = 0;
     this.startWidth = 0;
+    /** Document the in-progress drag attached listeners and the cursor class to. */
+    this.dragDoc = null;
     this.handlePointerMove = (e) => {
       if (!this.isResizing || !this.currentTable)
         return;
@@ -175,9 +190,9 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     Array.from(headerRow.cells).forEach((cell) => {
       if (cell.cellIndex === headerRow.cells.length - 1)
         return;
-      const handle = cell.createEl("div", { cls: "table-column-resizer" });
+      const handle = cell.createDiv({ cls: "table-column-resizer" });
       handle.addEventListener("pointerdown", (e) => {
-        this.onHandlePointerDown(e, table, cell.cellIndex, sourcePath);
+        this.onHandlePointerDown(e, handle, table, cell.cellIndex, sourcePath);
       });
     });
   }
@@ -186,12 +201,12 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     if (!widths)
       return;
     setElementCss(table, { tableLayout: "fixed" });
-    const entries = Object.entries(widths);
-    entries.forEach(([columnIndex, width]) => {
+    for (const columnIndex of Object.keys(widths)) {
+      const width = widths[Number(columnIndex)];
       this.setColumnWidth(table, Number.parseInt(columnIndex, 10), width);
-    });
+    }
   }
-  onHandlePointerDown(e, table, columnIndex, sourcePath) {
+  onHandlePointerDown(e, handle, table, columnIndex, sourcePath) {
     var _a;
     if (this.isResizing || e.button !== 0)
       return;
@@ -205,23 +220,27 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     this.startWidth = headerCell ? headerCell.getBoundingClientRect().width : this.settings.minColumnWidth;
     setElementCss(table, { tableLayout: "fixed" });
     table.setAttribute("data-resizing", "true");
-    document.body.classList.add("table-resizing");
-    if (e.target instanceof Element) {
-      try {
-        e.target.setPointerCapture(e.pointerId);
-      } catch (e2) {
-      }
+    const doc = table.ownerDocument;
+    this.dragDoc = doc;
+    doc.body.classList.add("table-resizing");
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch (e2) {
     }
-    document.addEventListener("pointermove", this.handlePointerMove);
-    document.addEventListener("pointerup", this.handlePointerUp);
-    document.addEventListener("pointercancel", this.handlePointerUp);
+    doc.addEventListener("pointermove", this.handlePointerMove);
+    doc.addEventListener("pointerup", this.handlePointerUp);
+    doc.addEventListener("pointercancel", this.handlePointerUp);
   }
   endResize() {
     this.isResizing = false;
-    document.removeEventListener("pointermove", this.handlePointerMove);
-    document.removeEventListener("pointerup", this.handlePointerUp);
-    document.removeEventListener("pointercancel", this.handlePointerUp);
-    document.body.classList.remove("table-resizing");
+    const doc = this.dragDoc;
+    this.dragDoc = null;
+    if (doc) {
+      doc.removeEventListener("pointermove", this.handlePointerMove);
+      doc.removeEventListener("pointerup", this.handlePointerUp);
+      doc.removeEventListener("pointercancel", this.handlePointerUp);
+      doc.body.classList.remove("table-resizing");
+    }
     if (this.currentTable) {
       this.currentTable.removeAttribute("data-resizing");
     }
@@ -364,11 +383,27 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
   }
   /** Make disabling take effect immediately instead of waiting for the next render. */
   removeAllHandles() {
-    document.querySelectorAll("table[data-resizable]").forEach((table) => {
-      table.removeAttribute("data-resizable");
+    this.forEachOpenDocument((doc) => {
+      doc.querySelectorAll("table[data-resizable]").forEach((table) => {
+        table.removeAttribute("data-resizable");
+      });
+      doc.querySelectorAll(".table-column-resizer").forEach((handle) => {
+        handle.remove();
+      });
     });
-    document.querySelectorAll(".table-column-resizer").forEach((handle) => {
-      handle.remove();
+  }
+  /** Main window, plus any popout whose workspace leaf is open. */
+  forEachOpenDocument(visit) {
+    const seen = /* @__PURE__ */ new Set();
+    const visitDoc = (doc) => {
+      if (doc === null || seen.has(doc))
+        return;
+      seen.add(doc);
+      visit(doc);
+    };
+    visitDoc(window.document);
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      visitDoc(leaf.view.containerEl.ownerDocument);
     });
   }
 };
@@ -377,7 +412,7 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
   getSettingDefinitions() {
     return [
       {
-        name: "Enable column resizing",
+        name: ENABLE_NAME,
         desc: ENABLE_DESC,
         control: {
           type: "toggle",
@@ -386,7 +421,7 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
         }
       },
       {
-        name: "Minimum column width",
+        name: MIN_WIDTH_NAME,
         desc: MIN_WIDTH_DESC,
         control: {
           type: "number",
@@ -397,7 +432,7 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
         }
       },
       {
-        name: "Maximum column width",
+        name: MAX_WIDTH_NAME,
         desc: MAX_WIDTH_DESC,
         control: {
           type: "number",
@@ -419,53 +454,79 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
         return;
       case "minColumnWidth":
       case "maxColumnWidth":
-        await this.setWidthBound(key, value);
+        await this.commitWidthBound(key, value);
         return;
       default:
         return;
     }
   }
-  async setWidthBound(bound, value) {
+  /**
+   * Persist one limit. Returns false when `value` is not a positive integer.
+   * When the other limit has to move to keep min <= max, its input is updated
+   * in place. `SettingTab.update()` arrived in Obsidian 1.13.0, after this
+   * plugin's minAppVersion of 0.15.0, so it is not called.
+   */
+  async commitWidthBound(bound, value) {
     const beforeMin = this.plugin.settings.minColumnWidth;
     const beforeMax = this.plugin.settings.maxColumnWidth;
     if (!assignWidthBound(this.plugin.settings, bound, value))
-      return;
+      return false;
     const minChanged = this.plugin.settings.minColumnWidth !== beforeMin;
     const maxChanged = this.plugin.settings.maxColumnWidth !== beforeMax;
-    if (!minChanged && !maxChanged)
-      return;
-    await this.plugin.saveSettings();
+    if (minChanged || maxChanged)
+      await this.plugin.saveSettings();
     const pairedChanged = bound === "minColumnWidth" ? maxChanged : minChanged;
-    if (!pairedChanged || typeof this.update !== "function")
+    if (pairedChanged) {
+      this.syncWidthInput(bound === "minColumnWidth" ? "maxColumnWidth" : "minColumnWidth");
+    }
+    return true;
+  }
+  /** Show a stored limit in the open settings tab, declarative or legacy. */
+  syncWidthInput(bound) {
+    var _a;
+    const label = widthControlName(bound);
+    const value = String(this.plugin.settings[bound]);
+    const items = this.containerEl.querySelectorAll(".setting-item");
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (((_a = item.querySelector(".setting-item-name")) == null ? void 0 : _a.textContent) !== label)
+        continue;
+      const input = item.querySelector("input");
+      if (input)
+        writeInputValue(input, value);
       return;
-    try {
-      this.update();
-    } catch (e) {
     }
   }
-  /** Legacy imperative settings UI for Obsidian versions before 1.13.0. */
+  /**
+   * Imperative settings UI for Obsidian versions before 1.13.0.
+   * 1.13 and later render {@link getSettingDefinitions} instead and do not
+   * call this method. It stays because minAppVersion is 0.15.0. Nothing in
+   * this tab calls `display()`; that method has been deprecated since 1.13.0.
+   */
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian.Setting(containerEl).setName("Enable column resizing").setDesc(ENABLE_DESC).addToggle(
+    new import_obsidian.Setting(containerEl).setName(ENABLE_NAME).setDesc(ENABLE_DESC).addToggle(
       (toggle) => toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
         await this.plugin.setEnabled(value);
       })
     );
-    new import_obsidian.Setting(containerEl).setName("Minimum column width").setDesc(MIN_WIDTH_DESC).addText(
+    new import_obsidian.Setting(containerEl).setName(MIN_WIDTH_NAME).setDesc(MIN_WIDTH_DESC).addText(
       (text) => text.setValue(String(this.plugin.settings.minColumnWidth)).onChange(async (value) => {
-        if (!assignWidthBound(this.plugin.settings, "minColumnWidth", value))
+        if (!await this.commitWidthBound("minColumnWidth", value))
           return;
-        await this.plugin.saveSettings();
-        this.display();
+        const canonical = String(this.plugin.settings.minColumnWidth);
+        if (text.getValue() !== canonical)
+          text.setValue(canonical);
       })
     );
-    new import_obsidian.Setting(containerEl).setName("Maximum column width").setDesc(MAX_WIDTH_DESC).addText(
+    new import_obsidian.Setting(containerEl).setName(MAX_WIDTH_NAME).setDesc(MAX_WIDTH_DESC).addText(
       (text) => text.setValue(String(this.plugin.settings.maxColumnWidth)).onChange(async (value) => {
-        if (!assignWidthBound(this.plugin.settings, "maxColumnWidth", value))
+        if (!await this.commitWidthBound("maxColumnWidth", value))
           return;
-        await this.plugin.saveSettings();
-        this.display();
+        const canonical = String(this.plugin.settings.maxColumnWidth);
+        if (text.getValue() !== canonical)
+          text.setValue(canonical);
       })
     );
   }
