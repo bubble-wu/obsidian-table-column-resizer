@@ -89,12 +89,29 @@ function embedLinkpath(src: string): string {
 	}
 }
 
+const ENABLE_NAME = 'Enable column resizing';
+const MIN_WIDTH_NAME = 'Minimum column width';
+const MAX_WIDTH_NAME = 'Maximum column width';
 const ENABLE_DESC =
 	'Drag column edges to resize tables in reading view. Turning this on or off applies immediately to tables already open.';
 const MIN_WIDTH_DESC =
 	'Smallest allowed column width, in pixels. Must be a positive integer. If it exceeds the maximum, the maximum is raised to match.';
 const MAX_WIDTH_DESC =
 	'Largest allowed column width, in pixels. Must be a positive integer. If it is below the minimum, the minimum is lowered to match.';
+
+function widthControlName(bound: WidthBound): string {
+	return bound === 'minColumnWidth' ? MIN_WIDTH_NAME : MAX_WIDTH_NAME;
+}
+
+/**
+ * Write an input's live value. `tagName` is used instead of `instanceof`:
+ * a popout window has its own `HTMLInputElement` constructor.
+ */
+function writeInputValue(el: Element, value: string): void {
+	if (el.tagName !== 'INPUT') return;
+	const field = el as HTMLInputElement;
+	if (field.value !== value) field.value = value;
+}
 
 /** Upper bound on remembered tables per file; keeps data.json from growing without limit. */
 const MAX_TABLE_ENTRIES_PER_FILE = 100;
@@ -133,6 +150,8 @@ export default class TableColumnResizerPlugin extends Plugin {
 	private currentColumn = -1;
 	private startX = 0;
 	private startWidth = 0;
+	/** Document the in-progress drag attached listeners and the cursor class to. */
+	private dragDoc: Document | null = null;
 
 	async onload() {
 		const raw: unknown = await this.loadData();
@@ -177,9 +196,9 @@ export default class TableColumnResizerPlugin extends Plugin {
 		Array.from(headerRow.cells).forEach((cell) => {
 			if (cell.cellIndex === headerRow.cells.length - 1) return;
 
-			const handle = cell.createEl('div', { cls: 'table-column-resizer' });
+			const handle = cell.createDiv({ cls: 'table-column-resizer' });
 			handle.addEventListener('pointerdown', (e) => {
-				this.onHandlePointerDown(e, table, cell.cellIndex, sourcePath);
+				this.onHandlePointerDown(e, handle, table, cell.cellIndex, sourcePath);
 			});
 		});
 	}
@@ -189,13 +208,15 @@ export default class TableColumnResizerPlugin extends Plugin {
 		if (!widths) return;
 
 		setElementCss(table, { tableLayout: 'fixed' });
-		const entries = Object.entries(widths) as [string, number][];
-		entries.forEach(([columnIndex, width]) => {
+		// Object.keys keeps each width a number. Object.entries needed a cast
+		// that the review reported as an unsafe call.
+		for (const columnIndex of Object.keys(widths)) {
+			const width = widths[Number(columnIndex)];
 			this.setColumnWidth(table, Number.parseInt(columnIndex, 10), width);
-		});
+		}
 	}
 
-	private onHandlePointerDown(e: PointerEvent, table: HTMLTableElement, columnIndex: number, sourcePath: string) {
+	private onHandlePointerDown(e: PointerEvent, handle: HTMLElement, table: HTMLTableElement, columnIndex: number, sourcePath: string) {
 		if (this.isResizing || e.button !== 0) return;
 		e.preventDefault();
 
@@ -211,21 +232,25 @@ export default class TableColumnResizerPlugin extends Plugin {
 		// Fixed layout makes the browser respect the exact widths we set.
 		setElementCss(table, { tableLayout: 'fixed' });
 		table.setAttribute('data-resizing', 'true');
-		document.body.classList.add('table-resizing');
 
-		// Capture so the drag keeps tracking when the pointer leaves the window,
-		// and works identically for mouse, touch and stylus.
-		if (e.target instanceof Element) {
-			try {
-				e.target.setPointerCapture(e.pointerId);
-			} catch {
-				// Best-effort; the document listeners below still work.
-			}
+		// The table's own document, not the global `document`, so a drag in a
+		// popout window tracks and clears the cursor in that same window.
+		const doc = table.ownerDocument;
+		this.dragDoc = doc;
+		doc.body.classList.add('table-resizing');
+
+		// Capture on the handle that received the event. The handle has no
+		// children, and capturing it avoids `e.target instanceof Element`,
+		// which is false for a node that belongs to a popout window.
+		try {
+			handle.setPointerCapture(e.pointerId);
+		} catch {
+			// Best-effort; the document listeners below still work.
 		}
 
-		document.addEventListener('pointermove', this.handlePointerMove);
-		document.addEventListener('pointerup', this.handlePointerUp);
-		document.addEventListener('pointercancel', this.handlePointerUp);
+		doc.addEventListener('pointermove', this.handlePointerMove);
+		doc.addEventListener('pointerup', this.handlePointerUp);
+		doc.addEventListener('pointercancel', this.handlePointerUp);
 	}
 
 	handlePointerMove = (e: PointerEvent) => {
@@ -252,10 +277,14 @@ export default class TableColumnResizerPlugin extends Plugin {
 
 	private endResize() {
 		this.isResizing = false;
-		document.removeEventListener('pointermove', this.handlePointerMove);
-		document.removeEventListener('pointerup', this.handlePointerUp);
-		document.removeEventListener('pointercancel', this.handlePointerUp);
-		document.body.classList.remove('table-resizing');
+		const doc = this.dragDoc;
+		this.dragDoc = null;
+		if (doc) {
+			doc.removeEventListener('pointermove', this.handlePointerMove);
+			doc.removeEventListener('pointerup', this.handlePointerUp);
+			doc.removeEventListener('pointercancel', this.handlePointerUp);
+			doc.body.classList.remove('table-resizing');
+		}
 
 		if (this.currentTable) {
 			this.currentTable.removeAttribute('data-resizing');
@@ -404,11 +433,27 @@ export default class TableColumnResizerPlugin extends Plugin {
 
 	/** Make disabling take effect immediately instead of waiting for the next render. */
 	private removeAllHandles() {
-		document.querySelectorAll('table[data-resizable]').forEach((table) => {
-			table.removeAttribute('data-resizable');
+		this.forEachOpenDocument((doc) => {
+			doc.querySelectorAll('table[data-resizable]').forEach((table) => {
+				table.removeAttribute('data-resizable');
+			});
+			doc.querySelectorAll('.table-column-resizer').forEach((handle) => {
+				handle.remove();
+			});
 		});
-		document.querySelectorAll('.table-column-resizer').forEach((handle) => {
-			handle.remove();
+	}
+
+	/** Main window, plus any popout whose workspace leaf is open. */
+	private forEachOpenDocument(visit: (doc: Document) => void): void {
+		const seen = new Set<Document>();
+		const visitDoc = (doc: Document | null) => {
+			if (doc === null || seen.has(doc)) return;
+			seen.add(doc);
+			visit(doc);
+		};
+		visitDoc(window.document);
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			visitDoc(leaf.view.containerEl.ownerDocument);
 		});
 	}
 }
@@ -420,7 +465,7 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		return [
 			{
-				name: 'Enable column resizing',
+				name: ENABLE_NAME,
 				desc: ENABLE_DESC,
 				control: {
 					type: 'toggle',
@@ -429,7 +474,7 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 				},
 			},
 			{
-				name: 'Minimum column width',
+				name: MIN_WIDTH_NAME,
 				desc: MIN_WIDTH_DESC,
 				control: {
 					type: 'number',
@@ -440,7 +485,7 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 				},
 			},
 			{
-				name: 'Maximum column width',
+				name: MAX_WIDTH_NAME,
 				desc: MAX_WIDTH_DESC,
 				control: {
 					type: 'number',
@@ -464,38 +509,59 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 				return;
 			case 'minColumnWidth':
 			case 'maxColumnWidth':
-				await this.setWidthBound(key, value);
+				await this.commitWidthBound(key, value);
 				return;
 			default:
 				return;
 		}
 	}
 
-	private async setWidthBound(bound: WidthBound, value: unknown): Promise<void> {
+	/**
+	 * Persist one limit. Returns false when `value` is not a positive integer.
+	 * When the other limit has to move to keep min <= max, its input is updated
+	 * in place. `SettingTab.update()` arrived in Obsidian 1.13.0, after this
+	 * plugin's minAppVersion of 0.15.0, so it is not called.
+	 */
+	private async commitWidthBound(bound: WidthBound, value: unknown): Promise<boolean> {
 		const beforeMin = this.plugin.settings.minColumnWidth;
 		const beforeMax = this.plugin.settings.maxColumnWidth;
-		if (!assignWidthBound(this.plugin.settings, bound, value)) return;
+		if (!assignWidthBound(this.plugin.settings, bound, value)) return false;
 		const minChanged = this.plugin.settings.minColumnWidth !== beforeMin;
 		const maxChanged = this.plugin.settings.maxColumnWidth !== beforeMax;
-		if (!minChanged && !maxChanged) return;
-		await this.plugin.saveSettings();
+		if (minChanged || maxChanged) await this.plugin.saveSettings();
 		const pairedChanged = bound === 'minColumnWidth' ? maxChanged : minChanged;
-		if (!pairedChanged || typeof this.update !== 'function') return;
-		try {
-			// Show the other limit moving. The value is already saved if this refresh fails.
-			this.update();
-		} catch {
-			// Ignore. Obsidian may call setControlValue when the tab is not on screen.
+		if (pairedChanged) {
+			this.syncWidthInput(bound === 'minColumnWidth' ? 'maxColumnWidth' : 'minColumnWidth');
+		}
+		return true;
+	}
+
+	/** Show a stored limit in the open settings tab, declarative or legacy. */
+	private syncWidthInput(bound: WidthBound): void {
+		const label = widthControlName(bound);
+		const value = String(this.plugin.settings[bound]);
+		const items = this.containerEl.querySelectorAll('.setting-item');
+		for (let i = 0; i < items.length; i++) {
+			const item = items[i];
+			if (item.querySelector('.setting-item-name')?.textContent !== label) continue;
+			const input = item.querySelector('input');
+			if (input) writeInputValue(input, value);
+			return;
 		}
 	}
 
-	/** Legacy imperative settings UI for Obsidian versions before 1.13.0. */
+	/**
+	 * Imperative settings UI for Obsidian versions before 1.13.0.
+	 * 1.13 and later render {@link getSettingDefinitions} instead and do not
+	 * call this method. It stays because minAppVersion is 0.15.0. Nothing in
+	 * this tab calls `display()`; that method has been deprecated since 1.13.0.
+	 */
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
 
 		new Setting(containerEl)
-			.setName('Enable column resizing')
+			.setName(ENABLE_NAME)
 			.setDesc(ENABLE_DESC)
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
@@ -504,28 +570,30 @@ class TableColumnResizerSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName('Minimum column width')
+			.setName(MIN_WIDTH_NAME)
 			.setDesc(MIN_WIDTH_DESC)
 			.addText((text) =>
 				text
 					.setValue(String(this.plugin.settings.minColumnWidth))
 					.onChange(async (value) => {
-						if (!assignWidthBound(this.plugin.settings, 'minColumnWidth', value)) return;
-						await this.plugin.saveSettings();
-						this.display();
+						if (!(await this.commitWidthBound('minColumnWidth', value))) return;
+						// display() would rebuild the tab to show the stored integer.
+						// Write it on this field instead; commitWidthBound updates the other.
+						const canonical = String(this.plugin.settings.minColumnWidth);
+						if (text.getValue() !== canonical) text.setValue(canonical);
 					})
 			);
 
 		new Setting(containerEl)
-			.setName('Maximum column width')
+			.setName(MAX_WIDTH_NAME)
 			.setDesc(MAX_WIDTH_DESC)
 			.addText((text) =>
 				text
 					.setValue(String(this.plugin.settings.maxColumnWidth))
 					.onChange(async (value) => {
-						if (!assignWidthBound(this.plugin.settings, 'maxColumnWidth', value)) return;
-						await this.plugin.saveSettings();
-						this.display();
+						if (!(await this.commitWidthBound('maxColumnWidth', value))) return;
+						const canonical = String(this.plugin.settings.maxColumnWidth);
+						if (text.getValue() !== canonical) text.setValue(canonical);
 					})
 			);
 	}
