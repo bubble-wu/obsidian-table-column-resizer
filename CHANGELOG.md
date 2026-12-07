@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0] - 2026-12-07
+
+### Added
+- Drag to resize table columns in Live Preview. Widths saved in reading view apply in Live Preview and the other way around. Notes stay plain Markdown pipe tables; widths are still stored in plugin data
+- While the cursor is inside a table and Obsidian shows the Markdown source, resize handles are hidden. They come back, with the saved widths, when the table renders again
+
 ## [1.1.2] - 2026-12-06
 
 ### Fixed

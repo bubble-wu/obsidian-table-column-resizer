@@ -25,6 +25,9 @@ jobs:
       - name: Build plugin
         run: npm run build
 
+      - name: Test
+        run: npm test
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:

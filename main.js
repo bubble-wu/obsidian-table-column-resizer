@@ -27,7 +27,200 @@ __export(main_exports, {
   default: () => TableColumnResizerPlugin
 });
 module.exports = __toCommonJS(main_exports);
+var import_obsidian2 = require("obsidian");
+
+// live-preview.ts
+var import_view = require("@codemirror/view");
 var import_obsidian = require("obsidian");
+
+// table-resize.ts
+var TABLE_CHROME_SELECTOR = [
+  ".table-row-btn",
+  ".table-col-btn",
+  ".table-row-drag-handle",
+  ".table-col-drag-handle",
+  ".edit-block-button"
+].join(", ");
+function tableContentForId(table) {
+  var _a, _b;
+  const raw = (_a = table.textContent) != null ? _a : "";
+  if (typeof table.querySelector !== "function" || typeof table.cloneNode !== "function") {
+    return raw;
+  }
+  if (!table.querySelector(TABLE_CHROME_SELECTOR))
+    return raw;
+  const clone = table.cloneNode(true);
+  const chrome = typeof clone.querySelectorAll === "function" ? clone.querySelectorAll(TABLE_CHROME_SELECTOR) : [];
+  for (let i = 0; i < chrome.length; i++)
+    chrome[i].remove();
+  return (_b = clone.textContent) != null ? _b : "";
+}
+function buildTableId(table, sourcePath) {
+  const content = tableContentForId(table);
+  let hash = 5381;
+  for (let i = 0; i < content.length; i++) {
+    hash = (hash << 5) + hash + content.charCodeAt(i) >>> 0;
+  }
+  return `${sourcePath}::${hash.toString(36)}`;
+}
+function clampColumnWidth(startWidth, deltaX, min, max) {
+  return Math.max(min, Math.min(startWidth + deltaX, max));
+}
+function stylesForColumnWidth(width) {
+  const px = `${width}px`;
+  return { width: px, minWidth: px, maxWidth: px };
+}
+function widthFromStyle(styleWidth) {
+  if (!styleWidth)
+    return null;
+  const parsed = Number.parseFloat(styleWidth);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+function columnWidthsFromStyles(cells) {
+  const widths = {};
+  for (const cell of cells) {
+    const width = widthFromStyle(cell.styleWidth);
+    if (width === null)
+      continue;
+    widths[cell.index] = width;
+  }
+  return Object.keys(widths).length === 0 ? null : widths;
+}
+function storeColumnWidths(store, tableId, widths) {
+  if (!widths)
+    delete store[tableId];
+  else
+    store[tableId] = widths;
+}
+function commitColumnWidth(store, tableId, columnIndex, width) {
+  const prev = store[tableId];
+  const next = {};
+  if (prev) {
+    for (const key of Object.keys(prev))
+      next[Number(key)] = prev[Number(key)];
+  }
+  next[columnIndex] = width;
+  store[tableId] = next;
+}
+function isLivePreviewTableWidget(table) {
+  let node = table.parentElement;
+  while (node) {
+    if (node.classList.contains("markdown-embed"))
+      return false;
+    if (node.classList.contains("markdown-preview-view"))
+      return false;
+    if (node.classList.contains("cm-table-widget"))
+      return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+function isHtmlTable(el) {
+  return el.tagName === "TABLE";
+}
+
+// live-preview.ts
+var HANDLE_SELECTOR = ".table-column-resizer";
+function eventTargetElement(event) {
+  const target = event.target;
+  if (!target || typeof target.nodeType !== "number")
+    return null;
+  const node = target;
+  if (node.nodeType === Node.ELEMENT_NODE)
+    return node;
+  return node.parentElement;
+}
+function handleFromEvent(event) {
+  const el = eventTargetElement(event);
+  if (!el)
+    return null;
+  return el.closest(HANDLE_SELECTOR);
+}
+function createLivePreviewExtension(controller) {
+  return import_view.ViewPlugin.fromClass(
+    class LivePreviewTables {
+      constructor(view) {
+        this.view = view;
+        this.pending = false;
+        this.dead = false;
+        this.onPointerDown = (event) => {
+          if (event.type !== "pointerdown")
+            return;
+          const pointer = event;
+          if (pointer.button !== 0)
+            return;
+          if (!handleFromEvent(event))
+            return;
+          pointer.preventDefault();
+          pointer.stopPropagation();
+          controller.onHandlePointerDown(pointer);
+        };
+        this.blockHandleClick = (event) => {
+          if (event.type !== "mousedown" && event.type !== "click")
+            return;
+          const mouse = event;
+          if (typeof mouse.button === "number" && mouse.button !== 0)
+            return;
+          if (!handleFromEvent(event))
+            return;
+          mouse.preventDefault();
+          mouse.stopPropagation();
+        };
+        this.observer = new MutationObserver(() => this.schedule());
+        this.observer.observe(view.dom, { childList: true, subtree: true });
+        view.dom.addEventListener("pointerdown", this.onPointerDown, true);
+        view.dom.addEventListener("mousedown", this.blockHandleClick, true);
+        view.dom.addEventListener("click", this.blockHandleClick, true);
+        this.schedule();
+      }
+      /** Decorations have been drawn, so a widget created by this update is in the DOM. */
+      docViewUpdate() {
+        this.schedule();
+      }
+      destroy() {
+        this.dead = true;
+        this.observer.disconnect();
+        this.view.dom.removeEventListener("pointerdown", this.onPointerDown, true);
+        this.view.dom.removeEventListener("mousedown", this.blockHandleClick, true);
+        this.view.dom.removeEventListener("click", this.blockHandleClick, true);
+        controller.stripHandles(this.view.dom);
+      }
+      schedule() {
+        if (this.pending || this.dead)
+          return;
+        this.pending = true;
+        const win = this.view.dom.ownerDocument.defaultView;
+        const run = () => {
+          this.pending = false;
+          if (!this.dead)
+            this.sync();
+        };
+        if (win)
+          win.requestAnimationFrame(run);
+        else
+          run();
+      }
+      sync() {
+        if (this.dead)
+          return;
+        const live = this.view.state.field(import_obsidian.editorLivePreviewField, false) === true;
+        if (!live || !controller.isEnabled()) {
+          controller.stripHandles(this.view.dom);
+          return;
+        }
+        const tables = this.view.dom.getElementsByTagName("table");
+        for (let i = 0; i < tables.length; i++) {
+          const table = tables[i];
+          if (!isHtmlTable(table) || !isLivePreviewTableWidget(table))
+            continue;
+          controller.attachTable(table);
+        }
+      }
+    }
+  );
+}
+
+// main.ts
 var DEFAULT_SETTINGS = {
   enabled: true,
   minColumnWidth: 50,
@@ -100,7 +293,7 @@ function embedLinkpath(src) {
 var ENABLE_NAME = "Enable column resizing";
 var MIN_WIDTH_NAME = "Minimum column width";
 var MAX_WIDTH_NAME = "Maximum column width";
-var ENABLE_DESC = "Drag column edges to resize tables in reading view. Turning this on or off applies immediately to tables already open.";
+var ENABLE_DESC = "Drag column edges to resize tables in reading view and Live Preview. Turning this on or off applies immediately to tables already open.";
 var MIN_WIDTH_DESC = "Smallest allowed column width, in pixels. Must be a positive integer. If it exceeds the maximum, the maximum is raised to match.";
 var MAX_WIDTH_DESC = "Largest allowed column width, in pixels. Must be a positive integer. If it is below the minimum, the minimum is lowered to match.";
 function widthControlName(bound) {
@@ -121,7 +314,80 @@ function setElementCss(el, styles) {
     Object.assign(el.style, styles);
   }
 }
-var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
+function asTable(el) {
+  if (!el || el.tagName !== "TABLE")
+    return null;
+  return el;
+}
+function enclosingTable(element) {
+  let node = element;
+  while (node) {
+    const table = asTable(node);
+    if (table)
+      return table;
+    node = node.parentElement;
+  }
+  return null;
+}
+function directHandle(cell) {
+  for (let i = 0; i < cell.children.length; i++) {
+    const child = cell.children[i];
+    if (child.classList.contains("table-column-resizer"))
+      return child;
+  }
+  return null;
+}
+function handlesLookRight(table) {
+  const header = table.rows[0];
+  if (!header)
+    return false;
+  const last = header.cells.length - 1;
+  for (let i = 0; i < header.cells.length; i++) {
+    const handle = directHandle(header.cells[i]);
+    if (i === last) {
+      if (handle)
+        return false;
+      continue;
+    }
+    if (!handle)
+      return false;
+    if (handle.getAttribute("data-col") !== String(i))
+      return false;
+  }
+  return true;
+}
+function handleElementFromEvent(event) {
+  const target = event.target;
+  if (!target || typeof target.nodeType !== "number")
+    return null;
+  const node = target;
+  const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  if (!el)
+    return null;
+  const handle = el.closest(".table-column-resizer");
+  return handle ? handle : null;
+}
+function tableAsIdSource(table) {
+  return {
+    get textContent() {
+      return table.textContent;
+    },
+    querySelector: (selector) => table.querySelector(selector),
+    cloneNode: () => nodeAsIdSource(table.cloneNode(true))
+  };
+}
+function nodeAsIdSource(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE)
+    return { textContent: node.textContent };
+  const el = node;
+  return {
+    get textContent() {
+      return el.textContent;
+    },
+    querySelectorAll: (selector) => el.querySelectorAll(selector)
+  };
+}
+var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
   constructor() {
     super(...arguments);
     this.tableWidths = {};
@@ -131,26 +397,45 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     this.currentColumn = -1;
     this.startX = 0;
     this.startWidth = 0;
+    /** Id of the table being dragged, so a rebuilt Live Preview widget can be found again. */
+    this.dragTableId = "";
+    /** Latest width applied during the current drag. */
+    this.dragWidth = 0;
+    /** True once the pointer has moved; a click that only opens the source is not saved. */
+    this.dragMoved = false;
     /** Document the in-progress drag attached listeners and the cursor class to. */
     this.dragDoc = null;
     this.handlePointerMove = (e) => {
-      if (!this.isResizing || !this.currentTable)
+      if (!this.isResizing)
         return;
+      const table = this.connectedDragTable();
+      if (!table)
+        return;
+      this.dragMoved = true;
       const deltaX = e.clientX - this.startX;
-      const newWidth = Math.max(
+      const newWidth = clampColumnWidth(
+        this.startWidth,
+        deltaX,
         this.settings.minColumnWidth,
-        Math.min(this.startWidth + deltaX, this.settings.maxColumnWidth)
+        this.settings.maxColumnWidth
       );
-      this.setColumnWidth(this.currentTable, this.currentColumn, newWidth);
+      this.dragWidth = newWidth;
+      this.setColumnWidth(table, this.currentColumn, newWidth);
     };
     this.handlePointerUp = () => {
       if (!this.isResizing)
         return;
-      const table = this.currentTable;
+      const table = this.connectedDragTable();
       const sourcePath = this.currentSourcePath;
+      const tableId = this.dragTableId;
+      const column = this.currentColumn;
+      const width = this.dragWidth;
+      const moved = this.dragMoved;
       this.endResize();
       if (table) {
         void this.saveWidths(table, sourcePath);
+      } else if (moved && tableId && column >= 0 && width > 0) {
+        void this.saveDraggedColumn(tableId, column, width);
       }
     };
   }
@@ -167,6 +452,16 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     this.registerMarkdownPostProcessor((element, context) => {
       this.processTables(element, context);
     });
+    this.registerEditorExtension(
+      createLivePreviewExtension({
+        isEnabled: () => this.settings.enabled,
+        attachTable: (table) => {
+          this.makeTableResizable(table, this.sourcePathForTable(table, this.hostPathForTable(table)));
+        },
+        onHandlePointerDown: (event) => this.onEditorHandlePointerDown(event),
+        stripHandles: (root) => this.stripHandlesUnder(root)
+      })
+    );
     this.addSettingTab(new TableColumnResizerSettingTab(this.app, this));
   }
   onunload() {
@@ -175,49 +470,128 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
   processTables(element, context) {
     if (!this.settings.enabled)
       return;
-    element.querySelectorAll("table").forEach((table) => {
+    const seen = /* @__PURE__ */ new Set();
+    const visit = (table) => {
+      if (seen.has(table))
+        return;
+      seen.add(table);
+      if (isLivePreviewTableWidget(table))
+        return;
       this.makeTableResizable(table, context.sourcePath);
+    };
+    element.querySelectorAll("table").forEach((table) => {
+      const found = asTable(table);
+      if (found)
+        visit(found);
     });
+    const host = enclosingTable(element);
+    if (host)
+      visit(host);
   }
   makeTableResizable(table, sourcePath) {
-    if (table.hasAttribute("data-resizable"))
+    if (!this.settings.enabled)
       return;
-    table.setAttribute("data-resizable", "true");
+    const tableId = this.getTableId(table, sourcePath);
+    if (this.isResizing && this.dragTableId === tableId)
+      return;
+    const sameTable = table.getAttribute("data-table-id") === tableId;
+    if (!sameTable || !handlesLookRight(table)) {
+      this.ensureHandles(table, sourcePath);
+      table.setAttribute("data-resizable", "true");
+      table.setAttribute("data-table-id", tableId);
+    }
     this.applySavedWidths(table, sourcePath);
+  }
+  /**
+   * One handle per header cell except the last column, whose right edge is
+   * the table edge. Existing handles are kept when they already match.
+   */
+  ensureHandles(table, sourcePath) {
     const headerRow = table.rows[0];
     if (!headerRow)
       return;
-    Array.from(headerRow.cells).forEach((cell) => {
-      if (cell.cellIndex === headerRow.cells.length - 1)
-        return;
-      const handle = cell.createDiv({ cls: "table-column-resizer" });
-      handle.addEventListener("pointerdown", (e) => {
-        this.onHandlePointerDown(e, handle, table, cell.cellIndex, sourcePath);
+    const last = headerRow.cells.length - 1;
+    for (let i = 0; i < headerRow.cells.length; i++) {
+      const cell = headerRow.cells[i];
+      const existing = directHandle(cell);
+      if (i === last) {
+        existing == null ? void 0 : existing.remove();
+        continue;
+      }
+      if (existing && existing.getAttribute("data-col") === String(i) && existing.getAttribute("data-source-path") === sourcePath) {
+        continue;
+      }
+      existing == null ? void 0 : existing.remove();
+      const handle = cell.createDiv({
+        cls: "table-column-resizer",
+        attr: {
+          "data-col": String(i),
+          "data-source-path": sourcePath,
+          contenteditable: "false",
+          "aria-hidden": "true"
+        }
       });
-    });
+      handle.addEventListener("pointerdown", (e) => {
+        this.onHandlePointerDown(e, handle, table, i, sourcePath);
+      });
+      const swallow = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      handle.addEventListener("mousedown", swallow);
+      handle.addEventListener("click", swallow);
+    }
   }
   applySavedWidths(table, sourcePath) {
     const widths = this.tableWidths[this.getTableId(table, sourcePath)];
-    if (!widths)
+    if (!widths) {
+      if (table.hasAttribute("data-column-widths"))
+        this.clearColumnWidths(table);
       return;
+    }
+    table.setAttribute("data-column-widths", "true");
     setElementCss(table, { tableLayout: "fixed" });
     for (const columnIndex of Object.keys(widths)) {
       const width = widths[Number(columnIndex)];
       this.setColumnWidth(table, Number.parseInt(columnIndex, 10), width);
     }
   }
+  /**
+   * Capture-phase handler for Live Preview. The editor would otherwise treat
+   * the press as a click into the table and replace the widget with source.
+   */
+  onEditorHandlePointerDown(e) {
+    var _a, _b;
+    const handle = handleElementFromEvent(e);
+    if (!handle)
+      return false;
+    const table = asTable(handle.closest("table"));
+    if (!table)
+      return false;
+    const column = Number.parseInt((_a = handle.getAttribute("data-col")) != null ? _a : "", 10);
+    if (!Number.isInteger(column) || column < 0)
+      return false;
+    const sourcePath = (_b = handle.getAttribute("data-source-path")) != null ? _b : "";
+    this.onHandlePointerDown(e, handle, table, column, sourcePath);
+    return true;
+  }
   onHandlePointerDown(e, handle, table, columnIndex, sourcePath) {
     var _a;
     if (this.isResizing || e.button !== 0)
       return;
     e.preventDefault();
+    e.stopPropagation();
     this.isResizing = true;
+    this.dragMoved = false;
     this.currentTable = table;
     this.currentSourcePath = sourcePath;
     this.currentColumn = columnIndex;
+    this.dragTableId = this.getTableId(table, sourcePath);
     this.startX = e.clientX;
     const headerCell = (_a = table.rows[0]) == null ? void 0 : _a.cells[columnIndex];
     this.startWidth = headerCell ? headerCell.getBoundingClientRect().width : this.settings.minColumnWidth;
+    this.dragWidth = this.startWidth;
+    table.setAttribute("data-column-widths", "true");
     setElementCss(table, { tableLayout: "fixed" });
     table.setAttribute("data-resizing", "true");
     const doc = table.ownerDocument;
@@ -247,14 +621,60 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     this.currentTable = null;
     this.currentSourcePath = "";
     this.currentColumn = -1;
+    this.dragTableId = "";
+    this.dragWidth = 0;
+    this.dragMoved = false;
+  }
+  /**
+   * The Live Preview widget is often rebuilt while the pointer is down.
+   * Follow the table by its id so the drag keeps painting the replacement.
+   */
+  connectedDragTable() {
+    var _a;
+    if ((_a = this.currentTable) == null ? void 0 : _a.isConnected)
+      return this.currentTable;
+    const doc = this.dragDoc;
+    const id = this.dragTableId;
+    if (!doc || !id)
+      return null;
+    const tables = doc.getElementsByTagName("table");
+    for (let i = 0; i < tables.length; i++) {
+      const table = tables[i];
+      if (this.getTableId(table, this.currentSourcePath) !== id)
+        continue;
+      this.currentTable = table;
+      this.applySavedWidths(table, this.currentSourcePath);
+      table.setAttribute("data-column-widths", "true");
+      table.setAttribute("data-resizing", "true");
+      if (table.style.tableLayout !== "fixed")
+        setElementCss(table, { tableLayout: "fixed" });
+      if (this.dragMoved)
+        this.setColumnWidth(table, this.currentColumn, this.dragWidth);
+      return table;
+    }
+    return null;
   }
   setColumnWidth(table, columnIndex, width) {
-    const px = `${width}px`;
+    const styles = stylesForColumnWidth(width);
     Array.from(table.rows).forEach((row) => {
       const cell = row.cells[columnIndex];
-      if (cell) {
-        setElementCss(cell, { width: px, minWidth: px, maxWidth: px });
+      if (!cell)
+        return;
+      if (cell.style.width === styles.width && cell.style.minWidth === styles.minWidth && cell.style.maxWidth === styles.maxWidth) {
+        return;
       }
+      setElementCss(cell, styles);
+    });
+  }
+  clearColumnWidths(table) {
+    table.removeAttribute("data-column-widths");
+    setElementCss(table, { tableLayout: "" });
+    Array.from(table.rows).forEach((row) => {
+      Array.from(row.cells).forEach((cell) => {
+        if (!cell.style.width && !cell.style.minWidth && !cell.style.maxWidth)
+          return;
+        setElementCss(cell, { width: "", minWidth: "", maxWidth: "" });
+      });
     });
   }
   async saveWidths(table, sourcePath) {
@@ -262,17 +682,16 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     const headerRow = table.rows[0];
     if (!headerRow)
       return;
-    const widths = {};
+    const measured = [];
     Array.from(headerRow.cells).forEach((cell) => {
-      if (cell.style.width) {
-        widths[cell.cellIndex] = Number.parseFloat(cell.style.width);
-      }
+      measured.push({ index: cell.cellIndex, styleWidth: cell.style.width });
     });
-    if (Object.keys(widths).length === 0) {
-      delete this.tableWidths[tableId];
-    } else {
-      this.tableWidths[tableId] = widths;
-    }
+    storeColumnWidths(this.tableWidths, tableId, columnWidthsFromStyles(measured));
+    await this.saveData({ settings: this.settings, tableWidths: this.tableWidths });
+  }
+  /** Persist one column when the rendered table is already gone. Does not touch the note. */
+  async saveDraggedColumn(tableId, column, width) {
+    commitColumnWidth(this.tableWidths, tableId, column, width);
     await this.saveData({ settings: this.settings, tableWidths: this.tableWidths });
   }
   /**
@@ -281,13 +700,7 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
    * when the table's own content changes.
    */
   getTableId(table, sourcePath) {
-    var _a;
-    const content = (_a = table.textContent) != null ? _a : "";
-    let hash = 5381;
-    for (let i = 0; i < content.length; i++) {
-      hash = (hash << 5) + hash + content.charCodeAt(i) >>> 0;
-    }
-    return `${sourcePath}::${hash.toString(36)}`;
+    return buildTableId(tableAsIdSource(table), sourcePath);
   }
   /** Drop saved widths for files that no longer exist, and cap entries per file. */
   pruneStaleWidths() {
@@ -325,10 +738,18 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
   }
   async setEnabled(value) {
     this.settings.enabled = value;
-    if (value)
+    if (value) {
       this.restoreHandlesInReadingViews();
-    else
+      this.restoreHandlesInLivePreview();
+    } else {
+      const table = this.currentTable;
+      const sourcePath = this.currentSourcePath;
+      const wasResizing = this.isResizing && table !== null && table.isConnected;
+      this.endResize();
+      if (wasResizing && table)
+        await this.saveWidths(table, sourcePath);
       this.removeAllHandles();
+    }
     await this.saveSettings();
   }
   /**
@@ -340,7 +761,7 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     this.app.workspace.iterateAllLeaves((leaf) => {
       var _a, _b, _c;
       const view = leaf.view;
-      if (!(view instanceof import_obsidian.MarkdownView) || view.getMode() !== "preview")
+      if (!(view instanceof import_obsidian2.MarkdownView) || view.getMode() !== "preview")
         return;
       const root = (_a = view.previewMode) == null ? void 0 : _a.containerEl;
       if (!root)
@@ -352,6 +773,41 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
         seen.add(table);
         this.makeTableResizable(table, this.sourcePathForTable(table, hostPath));
       });
+    });
+  }
+  /**
+   * Note that owns this editor table. `editorInfoField` arrived in Obsidian
+   * 0.16.0, after this plugin's minAppVersion, so the leaf that contains the
+   * table is used instead.
+   */
+  hostPathForTable(table) {
+    let found = "";
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      var _a, _b;
+      const view = leaf.view;
+      if (!(view instanceof import_obsidian2.MarkdownView))
+        return;
+      if (!view.containerEl.contains(table))
+        return;
+      found = (_b = (_a = view.file) == null ? void 0 : _a.path) != null ? _b : "";
+    });
+    return found;
+  }
+  /** Tables already rendered in Live Preview. Reading view has its own restore. */
+  restoreHandlesInLivePreview() {
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      var _a, _b;
+      const view = leaf.view;
+      if (!(view instanceof import_obsidian2.MarkdownView) || view.getMode() !== "source")
+        return;
+      const hostPath = (_b = (_a = view.file) == null ? void 0 : _a.path) != null ? _b : "";
+      const tables = view.containerEl.getElementsByTagName("table");
+      for (let i = 0; i < tables.length; i++) {
+        const table = tables[i];
+        if (!isLivePreviewTableWidget(table))
+          continue;
+        this.makeTableResizable(table, this.sourcePathForTable(table, hostPath));
+      }
     });
   }
   /**
@@ -384,12 +840,19 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
   /** Make disabling take effect immediately instead of waiting for the next render. */
   removeAllHandles() {
     this.forEachOpenDocument((doc) => {
-      doc.querySelectorAll("table[data-resizable]").forEach((table) => {
-        table.removeAttribute("data-resizable");
-      });
-      doc.querySelectorAll(".table-column-resizer").forEach((handle) => {
-        handle.remove();
-      });
+      this.stripHandlesUnder(doc);
+    });
+  }
+  /** Remove handles and width flags under `root` (a document or an editor). */
+  stripHandlesUnder(root) {
+    root.querySelectorAll("table[data-resizable], table[data-table-id], table[data-column-widths]").forEach((table) => {
+      table.removeAttribute("data-resizable");
+      table.removeAttribute("data-resizing");
+      table.removeAttribute("data-table-id");
+      table.removeAttribute("data-column-widths");
+    });
+    root.querySelectorAll(".table-column-resizer").forEach((handle) => {
+      handle.remove();
     });
   }
   /** Main window, plus any popout whose workspace leaf is open. */
@@ -407,7 +870,7 @@ var TableColumnResizerPlugin = class extends import_obsidian.Plugin {
     });
   }
 };
-var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTab {
+var TableColumnResizerSettingTab = class extends import_obsidian2.PluginSettingTab {
   /** Declarative settings (Obsidian 1.13.0+): powers the settings search. */
   getSettingDefinitions() {
     return [
@@ -506,12 +969,12 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian.Setting(containerEl).setName(ENABLE_NAME).setDesc(ENABLE_DESC).addToggle(
+    new import_obsidian2.Setting(containerEl).setName(ENABLE_NAME).setDesc(ENABLE_DESC).addToggle(
       (toggle) => toggle.setValue(this.plugin.settings.enabled).onChange(async (value) => {
         await this.plugin.setEnabled(value);
       })
     );
-    new import_obsidian.Setting(containerEl).setName(MIN_WIDTH_NAME).setDesc(MIN_WIDTH_DESC).addText(
+    new import_obsidian2.Setting(containerEl).setName(MIN_WIDTH_NAME).setDesc(MIN_WIDTH_DESC).addText(
       (text) => text.setValue(String(this.plugin.settings.minColumnWidth)).onChange(async (value) => {
         if (!await this.commitWidthBound("minColumnWidth", value))
           return;
@@ -520,7 +983,7 @@ var TableColumnResizerSettingTab = class extends import_obsidian.PluginSettingTa
           text.setValue(canonical);
       })
     );
-    new import_obsidian.Setting(containerEl).setName(MAX_WIDTH_NAME).setDesc(MAX_WIDTH_DESC).addText(
+    new import_obsidian2.Setting(containerEl).setName(MAX_WIDTH_NAME).setDesc(MAX_WIDTH_DESC).addText(
       (text) => text.setValue(String(this.plugin.settings.maxColumnWidth)).onChange(async (value) => {
         if (!await this.commitWidthBound("maxColumnWidth", value))
           return;

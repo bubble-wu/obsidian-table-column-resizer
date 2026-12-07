@@ -8,7 +8,7 @@
 	width: 8px;
 	height: 100%;
 	cursor: col-resize;
-	z-index: 10;
+	z-index: 30;
 	opacity: 0;
 	transition: opacity 0.15s ease;
 	background: linear-gradient(
@@ -24,6 +24,26 @@
 /* The header cell hosting a handle needs a positioning context. */
 table[data-resizable] th {
 	position: relative;
+}
+
+/*
+ * Live Preview's table widget clips overflow and can ignore an inline
+ * table-layout. The attribute is set only while saved widths are applied
+ * or a drag is in progress, which is the same moment reading view switches
+ * to fixed layout. `!important` is required here: the widget's own rule
+ * wins over an inline table-layout on current Obsidian builds.
+ */
+.markdown-source-view.mod-cm6 .cm-table-widget table[data-column-widths] {
+	table-layout: fixed !important;
+}
+
+/* Let the handle stick out of the header without letting cell text spill. */
+.cm-table-widget table[data-resizable] th {
+	overflow: visible;
+}
+
+.cm-table-widget table[data-resizable] th .table-cell-wrapper {
+	overflow: hidden;
 }
 
 /* Reveal the handle on cell hover, handle hover, and while dragging. */
