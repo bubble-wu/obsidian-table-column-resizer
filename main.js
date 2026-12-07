@@ -314,6 +314,15 @@ function setElementCss(el, styles) {
     Object.assign(el.style, styles);
   }
 }
+function dragRootForTable(table) {
+  const editor = table.closest(".cm-editor");
+  if (editor)
+    return editor;
+  const preview = table.closest(".markdown-preview-view");
+  if (preview)
+    return preview;
+  return null;
+}
 function asTable(el) {
   if (!el || el.tagName !== "TABLE")
     return null;
@@ -405,6 +414,11 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     this.dragMoved = false;
     /** Document the in-progress drag attached listeners and the cursor class to. */
     this.dragDoc = null;
+    /**
+     * Editor or reading-view root the drag started in. A rebuilt widget is
+     * looked up only inside this root, so another pane cannot be adopted.
+     */
+    this.dragRoot = null;
     this.handlePointerMove = (e) => {
       if (!this.isResizing)
         return;
@@ -596,6 +610,7 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     table.setAttribute("data-resizing", "true");
     const doc = table.ownerDocument;
     this.dragDoc = doc;
+    this.dragRoot = dragRootForTable(table);
     doc.body.classList.add("table-resizing");
     try {
       handle.setPointerCapture(e.pointerId);
@@ -624,25 +639,31 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     this.dragTableId = "";
     this.dragWidth = 0;
     this.dragMoved = false;
+    this.dragRoot = null;
   }
   /**
    * The Live Preview widget is often rebuilt while the pointer is down.
    * Follow the table by its id so the drag keeps painting the replacement.
+   * The search stays inside the editor the drag started in, and each
+   * candidate is identified with its own note path. Using the drag's path
+   * for every table would make another note's identical table match.
    */
   connectedDragTable() {
     var _a;
     if ((_a = this.currentTable) == null ? void 0 : _a.isConnected)
       return this.currentTable;
-    const doc = this.dragDoc;
+    const root = this.dragRoot;
     const id = this.dragTableId;
-    if (!doc || !id)
+    if (!(root == null ? void 0 : root.isConnected) || !id)
       return null;
-    const tables = doc.getElementsByTagName("table");
+    const tables = root.getElementsByTagName("table");
     for (let i = 0; i < tables.length; i++) {
       const table = tables[i];
-      if (this.getTableId(table, this.currentSourcePath) !== id)
+      const sourcePath = this.sourcePathForTable(table, this.hostPathForTable(table));
+      if (this.getTableId(table, sourcePath) !== id)
         continue;
       this.currentTable = table;
+      this.currentSourcePath = sourcePath;
       this.applySavedWidths(table, this.currentSourcePath);
       table.setAttribute("data-column-widths", "true");
       table.setAttribute("data-resizing", "true");

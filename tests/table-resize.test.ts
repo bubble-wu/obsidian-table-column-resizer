@@ -80,6 +80,14 @@ test('table ids match the 1.1.2 hash for text-only tables', () => {
 	}
 });
 
+test('the same rendered text in another note is a different table', () => {
+	const text = 'NameAgeJohn25';
+	const dragId = buildTableId(textOnly(text), 'notes/a.md');
+	assert.equal(buildTableId(textOnly(text), 'notes/a.md'), dragId);
+	assert.notEqual(buildTableId(textOnly(text), 'notes/b.md'), dragId);
+	assert.notEqual(buildTableId(tableWithChrome(text, 'Add row'), 'notes/b.md'), dragId);
+});
+
 test('live preview chrome does not change the id shared with reading view', () => {
 	const reading = textOnly('NameAgeJohn25');
 	const live = tableWithChrome('NameAgeJohn25', 'Add row');

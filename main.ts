@@ -151,6 +151,18 @@ interface PluginData {
 	tableWidths?: SavedTableWidths;
 }
 
+/**
+ * The editor or reading view that owns `table`. A replacement widget is
+ * created inside this element; tables in other panes are not.
+ */
+function dragRootForTable(table: HTMLElement): HTMLElement | null {
+	const editor = table.closest('.cm-editor');
+	if (editor) return editor as HTMLElement;
+	const preview = table.closest('.markdown-preview-view');
+	if (preview) return preview as HTMLElement;
+	return null;
+}
+
 function asTable(el: Element | null): HTMLTableElement | null {
 	if (!el || el.tagName !== 'TABLE') return null;
 	return el as HTMLTableElement;
@@ -246,6 +258,11 @@ export default class TableColumnResizerPlugin extends Plugin {
 	private dragMoved = false;
 	/** Document the in-progress drag attached listeners and the cursor class to. */
 	private dragDoc: Document | null = null;
+	/**
+	 * Editor or reading-view root the drag started in. A rebuilt widget is
+	 * looked up only inside this root, so another pane cannot be adopted.
+	 */
+	private dragRoot: HTMLElement | null = null;
 
 	async onload() {
 		const raw: unknown = await this.loadData();
@@ -428,6 +445,7 @@ export default class TableColumnResizerPlugin extends Plugin {
 		// popout window tracks and clears the cursor in that same window.
 		const doc = table.ownerDocument;
 		this.dragDoc = doc;
+		this.dragRoot = dragRootForTable(table);
 		doc.body.classList.add('table-resizing');
 
 		// Capture on the handle that received the event. The handle has no
@@ -499,22 +517,28 @@ export default class TableColumnResizerPlugin extends Plugin {
 		this.dragTableId = '';
 		this.dragWidth = 0;
 		this.dragMoved = false;
+		this.dragRoot = null;
 	}
 
 	/**
 	 * The Live Preview widget is often rebuilt while the pointer is down.
 	 * Follow the table by its id so the drag keeps painting the replacement.
+	 * The search stays inside the editor the drag started in, and each
+	 * candidate is identified with its own note path. Using the drag's path
+	 * for every table would make another note's identical table match.
 	 */
 	private connectedDragTable(): HTMLTableElement | null {
 		if (this.currentTable?.isConnected) return this.currentTable;
-		const doc = this.dragDoc;
+		const root = this.dragRoot;
 		const id = this.dragTableId;
-		if (!doc || !id) return null;
-		const tables = doc.getElementsByTagName('table');
+		if (!root?.isConnected || !id) return null;
+		const tables = root.getElementsByTagName('table');
 		for (let i = 0; i < tables.length; i++) {
 			const table = tables[i];
-			if (this.getTableId(table, this.currentSourcePath) !== id) continue;
+			const sourcePath = this.sourcePathForTable(table, this.hostPathForTable(table));
+			if (this.getTableId(table, sourcePath) !== id) continue;
 			this.currentTable = table;
+			this.currentSourcePath = sourcePath;
 			// The replacement widget has no inline widths yet. Paint the saved
 			// columns, then the width from this drag, so pointerup does not
 			// persist a map that only contains the column being dragged.
