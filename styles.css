@@ -19,6 +19,8 @@
 	);
 	/* Required for touch dragging: keeps the browser from claiming the gesture for scrolling. */
 	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
 }
 
 /* The header cell hosting a handle needs a positioning context. */
@@ -27,14 +29,31 @@ table[data-resizable] th {
 }
 
 /*
- * Live Preview's table widget clips overflow and can ignore an inline
- * table-layout. The attribute is set only while saved widths are applied
- * or a drag is in progress, which is the same moment reading view switches
- * to fixed layout. `!important` is required here: the widget's own rule
- * wins over an inline table-layout on current Obsidian builds.
+ * A sized table must not be squeezed back down by the widget or the reading
+ * view. `!important` beats Obsidian's table-layout and width rules. The
+ * attribute is set only while a drag is active or saved widths are applied.
+ * `max-content` keeps a 50px column from rendering narrower than the minimum.
  */
-.markdown-source-view.mod-cm6 .cm-table-widget table[data-column-widths] {
+.markdown-source-view.mod-cm6 .cm-table-widget table[data-column-widths],
+.markdown-reading-view table[data-column-widths],
+.markdown-preview-view table[data-column-widths],
+.markdown-rendered table[data-column-widths] {
 	table-layout: fixed !important;
+	width: max-content !important;
+	max-width: none !important;
+}
+
+table[data-column-widths] :is(col, th, td).table-column-width {
+	box-sizing: border-box;
+	width: var(--table-column-width) !important;
+	min-width: var(--table-column-width) !important;
+	max-width: var(--table-column-width) !important;
+}
+
+/* Scroll inside the widget instead of compressing columns below their width. */
+.table-column-resizer-wrap {
+	overflow-x: auto;
+	max-width: 100%;
 }
 
 /* Let the handle stick out of the header without letting cell text spill. */

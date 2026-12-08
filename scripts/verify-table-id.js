@@ -37,10 +37,8 @@ if (selectorAt === -1 || !tableContentForId || !buildTableIdSrc) {
 	console.log('FAIL: 未能在新 main.js 中定位 buildTableId');
 	process.exit(1);
 }
-if (!/getTableId\(table, sourcePath\) \{\s*return buildTableId\(/.test(newSrc)) {
-	console.log('FAIL: getTableId 没有转到 buildTableId');
-	process.exit(1);
-}
+// buildTableId stays the 1.1.2 raw-text id so saved widths can be migrated.
+// The stable id (trimmed cells) is covered by the unit tests.
 
 const buildTableId = new Function(
 	`${newSrc.slice(selectorAt, selectorEnd + 1)}\n${tableContentForId}\n${buildTableIdSrc}\nreturn buildTableId;`

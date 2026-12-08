@@ -74,7 +74,7 @@ npm run build   # outputs main.js
 | Minimum column width | 50px | Smallest allowed column width |
 | Maximum column width | 500px | Largest allowed column width |
 
-Widths are keyed by note path + table content: they survive restarts and edits elsewhere in the note, and reset if the table's content changes.
+Widths are keyed by note path and the table's cell text. Spaces used to line the pipes up, and the dashes in the separator row, are ignored. Editing a cell keeps that table's widths; a different table does not reuse them. Widths saved by older versions of the plugin still apply.
 
 Turning resizing on puts handles back on tables already open in reading view and Live Preview and restores their saved widths. Turning it off removes those handles immediately.
 

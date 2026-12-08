@@ -13,6 +13,8 @@ export interface LivePreviewController {
 	attachTable(table: HTMLTableElement): void;
 	/** Capture-phase pointerdown. Return true when the event hit a resize handle. */
 	onHandlePointerDown(event: PointerEvent): boolean;
+	/** True while a column drag is tracking the pointer. */
+	isResizing(): boolean;
 	/** Drop handles we added under this editor, for example when Live Preview turns off. */
 	stripHandles(root: HTMLElement): void;
 }
@@ -61,20 +63,29 @@ export function createLivePreviewExtension(controller: LivePreviewController): E
 			};
 
 			private readonly blockHandleClick = (event: Event) => {
-				if (event.type !== 'mousedown' && event.type !== 'click') return;
-				const mouse = event as MouseEvent;
-				if (typeof mouse.button === 'number' && mouse.button !== 0) return;
-				if (!handleFromEvent(event)) return;
-				mouse.preventDefault();
-				mouse.stopPropagation();
+				const onHandle = handleFromEvent(event) !== null;
+				// After pointerdown, the release and the synthesized click often
+				// hit the first cell. Swallow those too, or the cell stays selected.
+				if (!onHandle && !controller.isResizing()) return;
+				if (typeof (event as MouseEvent).button === 'number' && (event as MouseEvent).button !== 0 && event.type !== 'pointermove') {
+					return;
+				}
+				event.preventDefault();
+				event.stopPropagation();
 			};
 
 			constructor(private readonly view: EditorView) {
 				this.observer = new MutationObserver(() => this.schedule());
 				this.observer.observe(view.dom, { childList: true, subtree: true });
 				view.dom.addEventListener('pointerdown', this.onPointerDown, true);
+				view.dom.addEventListener('pointermove', this.blockHandleClick, true);
+				view.dom.addEventListener('pointerup', this.blockHandleClick, true);
+				view.dom.addEventListener('pointercancel', this.blockHandleClick, true);
 				view.dom.addEventListener('mousedown', this.blockHandleClick, true);
+				view.dom.addEventListener('mouseup', this.blockHandleClick, true);
 				view.dom.addEventListener('click', this.blockHandleClick, true);
+				view.dom.addEventListener('dragstart', this.blockHandleClick, true);
+				view.dom.addEventListener('selectstart', this.blockHandleClick, true);
 				this.schedule();
 			}
 
@@ -87,8 +98,14 @@ export function createLivePreviewExtension(controller: LivePreviewController): E
 				this.dead = true;
 				this.observer.disconnect();
 				this.view.dom.removeEventListener('pointerdown', this.onPointerDown, true);
+				this.view.dom.removeEventListener('pointermove', this.blockHandleClick, true);
+				this.view.dom.removeEventListener('pointerup', this.blockHandleClick, true);
+				this.view.dom.removeEventListener('pointercancel', this.blockHandleClick, true);
 				this.view.dom.removeEventListener('mousedown', this.blockHandleClick, true);
+				this.view.dom.removeEventListener('mouseup', this.blockHandleClick, true);
 				this.view.dom.removeEventListener('click', this.blockHandleClick, true);
+				this.view.dom.removeEventListener('dragstart', this.blockHandleClick, true);
+				this.view.dom.removeEventListener('selectstart', this.blockHandleClick, true);
 				controller.stripHandles(this.view.dom);
 			}
 

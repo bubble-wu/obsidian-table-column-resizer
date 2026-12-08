@@ -6,13 +6,19 @@ import {
 	columnWidthsFromStyles,
 	commitColumnWidth,
 	isLivePreviewTableWidget,
+	isSeparatorRow,
+	normalizedCellsContent,
 	planTableSession,
+	resolveTableWidths,
+	stableTableIdFromRows,
 	storeColumnWidths,
 	stylesForColumnWidth,
 	tableContentForId,
+	tableIdForContent,
 	tableSurface,
 	type ClassedNode,
 	type ColumnWidths,
+	type SlotMap,
 	type TableIdSource,
 	type WidthStore,
 } from '../table-resize';
@@ -80,6 +86,61 @@ test('table ids match the 1.1.2 hash for text-only tables', () => {
 	}
 });
 
+test('trimmed cells keep the 1.1.2 id, padding and separator rows do not change it', () => {
+	const plain = ['Name', 'Age', 'John', '25'];
+	const rows = [
+		['Name', 'Age'],
+		['------', ':---:'],
+		[' John ', ' 25 '],
+	];
+	const paddedRows = [
+		['Name', 'Age'],
+		['---', ':-------:'],
+		['John', '25'],
+	];
+	assert.equal(isSeparatorRow(['------', ':---:']), true);
+	assert.equal(isSeparatorRow(['Name', '---']), false);
+	assert.equal(normalizedCellsContent(rows), 'NameAgeJohn25');
+	assert.equal(normalizedCellsContent(paddedRows), normalizedCellsContent(rows));
+	const path = 'notes/people.md';
+	const stable = stableTableIdFromRows(path, rows);
+	assert.equal(stable, stableTableIdFromRows(path, paddedRows));
+	assert.equal(stable, buildTableId(textOnly(plain.join('')), path));
+	assert.equal(stable, tableIdForContent(path, 'NameAgeJohn25'));
+	assert.notEqual(stable, buildTableId(textOnly(' Name  Age  John  25 '), path));
+});
+
+test('a 1.1.2 id and an edited slot both keep their widths', () => {
+	const path = 'lp-test.md';
+	const store: WidthStore = {};
+	const slots: SlotMap = {};
+	const legacy = buildTableId(textOnly(' Name Age '), path);
+	store[legacy] = { 0: 50 };
+	const stable = stableTableIdFromRows(path, [['Name', 'Age']]);
+	const first = resolveTableWidths(store, slots, path, 0, stable, legacy);
+	assert.equal(first.changed, true);
+	assert.deepEqual(first.widths, { 0: 50 });
+	assert.equal(store[legacy], undefined);
+	assert.deepEqual(slots[path], [stable]);
+
+	const edited = stableTableIdFromRows(path, [['Namexyz', 'Age']]);
+	const duringEdit = resolveTableWidths(store, slots, path, 0, edited, edited);
+	assert.deepEqual(duringEdit.widths, { 0: 50 });
+	assert.equal(store[stable], undefined);
+	assert.deepEqual(slots[path], [edited]);
+
+	const undone = resolveTableWidths(store, slots, path, 0, stable, stable);
+	assert.deepEqual(undone.widths, { 0: 50 });
+	assert.deepEqual(slots[path], [stable]);
+
+	store[stable] = { 0: 50 };
+	slots[path] = [stable, stable];
+	const stolen = resolveTableWidths(store, slots, path, 1, edited, edited);
+	assert.equal(stolen.widths, undefined);
+	assert.deepEqual(store[stable], { 0: 50 });
+	assert.equal(store[edited], undefined);
+});
+
 test('the same rendered text in another note is a different table', () => {
 	const text = 'NameAgeJohn25';
 	const dragId = buildTableId(textOnly(text), 'notes/a.md');
@@ -119,6 +180,7 @@ test('styles round-trip through the saved width map', () => {
 	]);
 	assert.deepEqual(stored, { 0: 180, 2: 40 });
 	assert.equal(columnWidthsFromStyles([{ index: 0, styleWidth: '' }]), null);
+	assert.deepEqual(columnWidthsFromStyles([{ index: 0, styleWidth: '50.6px' }]), { 0: 51 });
 });
 
 test('widths saved in reading view apply in live preview and the other way around', () => {
@@ -176,5 +238,7 @@ test('live preview widget detection ignores reading view and embeds', () => {
 
 	const reading = chain(['el-table'], chain(['markdown-preview-view'], null));
 	assert.equal(isLivePreviewTableWidget({ parentElement: reading }), false);
+	const readingView = chain(['el-table'], chain(['markdown-reading-view'], null));
+	assert.equal(isLivePreviewTableWidget({ parentElement: readingView }), false);
 	assert.equal(isLivePreviewTableWidget({ parentElement: null }), false);
 });

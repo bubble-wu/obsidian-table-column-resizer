@@ -38,7 +38,10 @@ export function tableContentForId(table: TableIdSource): string {
 	return clone.textContent ?? '';
 }
 
-/** source path + djb2 of the table text. Stable across reading view and Live Preview. */
+/**
+ * source path + djb2 of the raw table text. This is the 1.1.2 id.
+ * The hash loop stays in this function so the bundle check can run it on its own.
+ */
 export function buildTableId(table: TableIdSource, sourcePath: string): string {
 	const content = tableContentForId(table);
 	let hash = 5381;
@@ -48,8 +51,120 @@ export function buildTableId(table: TableIdSource, sourcePath: string): string {
 	return `${sourcePath}::${hash.toString(36)}`;
 }
 
+/** djb2, matching the hash inlined in {@link buildTableId}. */
+export function hashTableContent(content: string): string {
+	let hash = 5381;
+	for (let i = 0; i < content.length; i++) {
+		hash = ((hash << 5) + hash + content.charCodeAt(i)) >>> 0;
+	}
+	return hash.toString(36);
+}
+
+export function tableIdForContent(sourcePath: string, content: string): string {
+	return `${sourcePath}::${hashTableContent(content)}`;
+}
+
+/** Trim ends and non-breaking spaces. Internal spaces stay, so words are not joined. */
+export function normalizeCellText(text: string): string {
+	return text.replace(/\u00a0/g, ' ').trim();
+}
+
+/** A markdown separator cell: optional colons and one or more dashes. */
+export function isSeparatorCell(text: string): boolean {
+	return /^:?-+:?$/.test(normalizeCellText(text));
+}
+
+/**
+ * Alignment rows (`---`, `:---:`, padded dashes) are not table content.
+ * A row of them is ignored so restyling the separator does not change the id.
+ */
+export function isSeparatorRow(cells: string[]): boolean {
+	let sawRule = false;
+	for (const cell of cells) {
+		const text = normalizeCellText(cell);
+		if (!text) continue;
+		if (!isSeparatorCell(text)) return false;
+		sawRule = true;
+	}
+	return sawRule;
+}
+
+/**
+ * Cell text used for the stable id. Separator rows are dropped. Each remaining
+ * cell is trimmed, so pipe-padding and alignment spaces do not change the id.
+ * With no rows, the raw string is used so the 1.1.2 fixtures stay valid.
+ */
+export function normalizedCellsContent(rows: string[][], fallbackText = ''): string {
+	if (rows.length === 0) return fallbackText;
+	let content = '';
+	for (const row of rows) {
+		if (isSeparatorRow(row)) continue;
+		for (const cell of row) content += normalizeCellText(cell);
+	}
+	return content;
+}
+
+export function stableTableIdFromRows(sourcePath: string, rows: string[][], fallbackText = ''): string {
+	return tableIdForContent(sourcePath, normalizedCellsContent(rows, fallbackText));
+}
+
+export interface SlotMap {
+	[sourcePath: string]: string[];
+}
+
+export interface WidthResolve {
+	id: string;
+	widths: ColumnWidths | undefined;
+	changed: boolean;
+}
+
+/**
+ * Find widths for a table and keep them attached when its id changes.
+ * A 1.1.2 id (raw text) is moved onto the stable id when that is what is
+ * stored. An inline edit at the same slot moves the previous slot's widths
+ * onto the new id, including an undo that restores the old text.
+ */
+export function resolveTableWidths(
+	store: WidthStore,
+	slots: SlotMap,
+	sourcePath: string,
+	slotIndex: number,
+	stableId: string,
+	legacyId: string
+): WidthResolve {
+	let changed = false;
+	if (!store[stableId] && legacyId !== stableId && store[legacyId]) {
+		store[stableId] = store[legacyId];
+		delete store[legacyId];
+		changed = true;
+	}
+
+	const previous = slots[sourcePath] ? slots[sourcePath].slice() : [];
+	const prev = previous[slotIndex];
+	if (prev && prev !== stableId && store[prev] && !store[stableId]) {
+		const stillUsed = previous.some((id, index) => index !== slotIndex && id === prev);
+		if (!stillUsed) {
+			store[stableId] = store[prev];
+			delete store[prev];
+			changed = true;
+		}
+	}
+
+	if (previous[slotIndex] !== stableId) {
+		previous[slotIndex] = stableId;
+		slots[sourcePath] = previous;
+		changed = true;
+	}
+
+	return { id: stableId, widths: store[stableId], changed };
+}
+
 export function clampColumnWidth(startWidth: number, deltaX: number, min: number, max: number): number {
-	return Math.max(min, Math.min(startWidth + deltaX, max));
+	const next = Math.max(min, Math.min(startWidth + deltaX, max));
+	const rounded = Math.round(next);
+	if (rounded < min) return min;
+	if (rounded > max) return max;
+	return rounded;
 }
 
 export function stylesForColumnWidth(width: number): { width: string; minWidth: string; maxWidth: string } {
@@ -77,7 +192,7 @@ export function columnWidthsFromStyles(cells: Array<{ index: number; styleWidth:
 	for (const cell of cells) {
 		const width = widthFromStyle(cell.styleWidth);
 		if (width === null) continue;
-		widths[cell.index] = width;
+		widths[cell.index] = Math.round(width);
 	}
 	return Object.keys(widths).length === 0 ? null : widths;
 }
@@ -139,6 +254,7 @@ export function isLivePreviewTableWidget(table: { parentElement: ClassedNode | n
 	let node = table.parentElement;
 	while (node) {
 		if (node.classList.contains('markdown-embed')) return false;
+		if (node.classList.contains('markdown-reading-view')) return false;
 		if (node.classList.contains('markdown-preview-view')) return false;
 		if (node.classList.contains('cm-table-widget')) return true;
 		node = node.parentElement;

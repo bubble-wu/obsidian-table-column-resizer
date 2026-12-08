@@ -6,8 +6,12 @@ import {
 	columnWidthsFromStyles,
 	commitColumnWidth,
 	isLivePreviewTableWidget,
+	resolveTableWidths,
+	stableTableIdFromRows,
 	storeColumnWidths,
 	stylesForColumnWidth,
+	TABLE_CHROME_SELECTOR,
+	type SlotMap,
 	type TableIdSource,
 } from './table-resize';
 
@@ -149,6 +153,8 @@ interface SavedTableWidths {
 interface PluginData {
 	settings?: Partial<PluginSettings>;
 	tableWidths?: SavedTableWidths;
+	/** Last stable id seen for each table slot in a note. Not written into the note. */
+	tableSlots?: SlotMap;
 }
 
 /**
@@ -158,9 +164,89 @@ interface PluginData {
 function dragRootForTable(table: HTMLElement): HTMLElement | null {
 	const editor = table.closest('.cm-editor');
 	if (editor) return editor as HTMLElement;
-	const preview = table.closest('.markdown-preview-view');
+	const preview = table.closest('.markdown-reading-view');
 	if (preview) return preview as HTMLElement;
+	const rendered = table.closest('.markdown-preview-view');
+	if (rendered) return rendered as HTMLElement;
 	return null;
+}
+
+const COLUMN_WIDTH_VAR = '--table-column-width';
+
+function markWidthWrapper(table: HTMLElement): void {
+	const wrapper = table.parentElement;
+	if (wrapper?.classList.contains('table-wrapper')) wrapper.classList.add('table-column-resizer-wrap');
+}
+
+function applyColumnBox(el: HTMLElement, px: string, styles: { width: string; minWidth: string; maxWidth: string }): void {
+	el.classList.add('table-column-width');
+	el.style.setProperty(COLUMN_WIDTH_VAR, px);
+	if (el.style.width === styles.width && el.style.minWidth === styles.minWidth && el.style.maxWidth === styles.maxWidth) {
+		return;
+	}
+	setElementCss(el, styles);
+}
+
+function clearColumnBox(el: HTMLElement): void {
+	el.classList.remove('table-column-width');
+	el.style.removeProperty(COLUMN_WIDTH_VAR);
+	if (!el.style.width && !el.style.minWidth && !el.style.maxWidth) return;
+	setElementCss(el, { width: '', minWidth: '', maxWidth: '' });
+}
+
+/** One `<col>` per header cell. Created when the table has no colgroup. */
+function ensureColumnElements(table: HTMLTableElement): HTMLElement[] {
+	const count = table.rows[0]?.cells.length ?? 0;
+	let group: HTMLElement | null = null;
+	for (let i = 0; i < table.children.length; i++) {
+		const child = table.children[i];
+		if (child.tagName === 'COLGROUP') {
+			group = child as HTMLElement;
+			break;
+		}
+	}
+	if (!group) {
+		group = table.createEl('colgroup', { cls: 'table-column-resizer-cols' });
+		table.insertBefore(group, table.firstChild);
+	}
+	while (group.children.length < count) group.createEl('col');
+	while (group.children.length > count && group.lastElementChild) group.lastElementChild.remove();
+	const cols: HTMLElement[] = [];
+	for (let i = 0; i < group.children.length; i++) {
+		const col = group.children[i];
+		if (col.tagName === 'COL') cols.push(col as HTMLElement);
+	}
+	return cols;
+}
+
+function tableWithoutChrome(table: HTMLTableElement): HTMLTableElement {
+	if (!table.querySelector(TABLE_CHROME_SELECTOR)) return table;
+	const clone = table.cloneNode(true);
+	if (clone.nodeType !== Node.ELEMENT_NODE || (clone as Element).tagName !== 'TABLE') return table;
+	const copy = clone as HTMLTableElement;
+	const chrome = copy.querySelectorAll(TABLE_CHROME_SELECTOR);
+	for (let i = 0; i < chrome.length; i++) chrome[i].remove();
+	return copy;
+}
+
+/** Trimmed cell texts, read after Live Preview chrome is removed. */
+function cellGrid(table: HTMLTableElement): string[][] {
+	const source = tableWithoutChrome(table);
+	const rows: string[][] = [];
+	for (let r = 0; r < source.rows.length; r++) {
+		const row = source.rows[r];
+		const cells: string[] = [];
+		for (let c = 0; c < row.cells.length; c++) cells.push(row.cells[c].textContent ?? '');
+		rows.push(cells);
+	}
+	return rows;
+}
+
+/** Drop the purple Live Preview cell highlight if the drag started one. */
+function clearLivePreviewSelection(table: HTMLElement): void {
+	const root = table.closest('.cm-table-widget') ?? table;
+	const selected = root.querySelectorAll('.is-selected');
+	for (let i = 0; i < selected.length; i++) selected[i].classList.remove('is-selected');
 }
 
 function asTable(el: Element | null): HTMLTableElement | null {
@@ -243,6 +329,7 @@ function nodeAsIdSource(node: Node): TableIdSource {
 export default class TableColumnResizerPlugin extends Plugin {
 	settings: PluginSettings;
 	tableWidths: SavedTableWidths = {};
+	tableSlots: SlotMap = {};
 
 	private isResizing = false;
 	private currentTable: HTMLTableElement | null = null;
@@ -269,6 +356,7 @@ export default class TableColumnResizerPlugin extends Plugin {
 		const data = (raw ?? {}) as PluginData;
 		this.settings = normalizeLoadedSettings(data.settings);
 		this.tableWidths = data.tableWidths ?? {};
+		this.tableSlots = data.tableSlots ?? {};
 		const removedWidths = this.pruneStaleWidths();
 		if (removedWidths || widthLimitsWereRepaired(data.settings, this.settings)) {
 			await this.saveSettings();
@@ -287,6 +375,7 @@ export default class TableColumnResizerPlugin extends Plugin {
 					this.makeTableResizable(table, this.sourcePathForTable(table, this.hostPathForTable(table)));
 				},
 				onHandlePointerDown: (event) => this.onEditorHandlePointerDown(event),
+				isResizing: () => this.isResizing,
 				stripHandles: (root) => this.stripHandlesUnder(root),
 			})
 		);
@@ -385,7 +474,18 @@ export default class TableColumnResizerPlugin extends Plugin {
 	}
 
 	applySavedWidths(table: HTMLTableElement, sourcePath: string) {
-		const widths = this.tableWidths[this.getTableId(table, sourcePath)];
+		const stableId = this.getTableId(table, sourcePath);
+		const legacyId = buildTableId(tableAsIdSource(table), sourcePath);
+		const resolved = resolveTableWidths(
+			this.tableWidths,
+			this.tableSlots,
+			sourcePath,
+			this.slotIndex(table, sourcePath),
+			stableId,
+			legacyId
+		);
+		if (resolved.changed) void this.persist();
+		const widths = resolved.widths;
 		if (!widths) {
 			// The widget element can be reused for a different table. Drop widths
 			// we painted earlier so the new table is not stuck with them.
@@ -395,6 +495,7 @@ export default class TableColumnResizerPlugin extends Plugin {
 
 		table.setAttribute('data-column-widths', 'true');
 		setElementCss(table, { tableLayout: 'fixed' });
+		markWidthWrapper(table);
 		// Object.keys keeps each width a number. Object.entries needed a cast
 		// that the review reported as an unsafe call.
 		for (const columnIndex of Object.keys(widths)) {
@@ -457,13 +558,18 @@ export default class TableColumnResizerPlugin extends Plugin {
 			// Best-effort; the document listeners below still work.
 		}
 
-		doc.addEventListener('pointermove', this.handlePointerMove);
-		doc.addEventListener('pointerup', this.handlePointerUp);
-		doc.addEventListener('pointercancel', this.handlePointerUp);
+		// Capture phase, and stopped below, so the table widget does not treat
+		// the gesture as a cell selection. Reading view uses the same listeners.
+		doc.addEventListener('pointermove', this.handlePointerMove, true);
+		doc.addEventListener('pointerup', this.handlePointerUp, true);
+		doc.addEventListener('pointercancel', this.handlePointerUp, true);
+		clearLivePreviewSelection(table);
 	}
 
 	handlePointerMove = (e: PointerEvent) => {
 		if (!this.isResizing) return;
+		e.preventDefault();
+		e.stopPropagation();
 		const table = this.connectedDragTable();
 		if (!table) return;
 
@@ -479,14 +585,19 @@ export default class TableColumnResizerPlugin extends Plugin {
 		this.setColumnWidth(table, this.currentColumn, newWidth);
 	};
 
-	handlePointerUp = () => {
+	handlePointerUp = (e: PointerEvent) => {
 		if (!this.isResizing) return;
+		e.preventDefault();
+		e.stopPropagation();
 		const table = this.connectedDragTable();
 		const sourcePath = this.currentSourcePath;
 		const tableId = this.dragTableId;
 		const column = this.currentColumn;
 		const width = this.dragWidth;
 		const moved = this.dragMoved;
+		const doc = this.dragDoc;
+		if (table) clearLivePreviewSelection(table);
+		this.suppressClickAfterDrag(doc, table);
 		this.endResize();
 		if (table) {
 			void this.saveWidths(table, sourcePath);
@@ -502,9 +613,9 @@ export default class TableColumnResizerPlugin extends Plugin {
 		const doc = this.dragDoc;
 		this.dragDoc = null;
 		if (doc) {
-			doc.removeEventListener('pointermove', this.handlePointerMove);
-			doc.removeEventListener('pointerup', this.handlePointerUp);
-			doc.removeEventListener('pointercancel', this.handlePointerUp);
+			doc.removeEventListener('pointermove', this.handlePointerMove, true);
+			doc.removeEventListener('pointerup', this.handlePointerUp, true);
+			doc.removeEventListener('pointercancel', this.handlePointerUp, true);
 			doc.body.classList.remove('table-resizing');
 		}
 
@@ -554,27 +665,41 @@ export default class TableColumnResizerPlugin extends Plugin {
 
 	setColumnWidth(table: HTMLTableElement, columnIndex: number, width: number) {
 		const styles = stylesForColumnWidth(width);
+		const px = styles.width;
+		const cols = ensureColumnElements(table);
+		const col = cols[columnIndex];
+		if (col) applyColumnBox(col, px, styles);
 		// `row.cells` is that row's list of cell elements, not visual column
 		// slots. Colspan/rowspan are not resolved; the width goes on the cell
 		// at this index in each row that has one.
 		Array.from(table.rows).forEach((row) => {
 			const cell = row.cells[columnIndex];
 			if (!cell) return;
-			if (cell.style.width === styles.width && cell.style.minWidth === styles.minWidth && cell.style.maxWidth === styles.maxWidth) {
-				return;
-			}
-			setElementCss(cell, styles);
+			applyColumnBox(cell, px, styles);
 		});
 	}
 
 	private clearColumnWidths(table: HTMLTableElement) {
 		table.removeAttribute('data-column-widths');
 		setElementCss(table, { tableLayout: '' });
+		const wrapper = table.parentElement;
+		if (wrapper?.classList.contains('table-column-resizer-wrap')) {
+			wrapper.classList.remove('table-column-resizer-wrap');
+		}
+		for (let i = 0; i < table.children.length; i++) {
+			const child = table.children[i];
+			if (child.tagName !== 'COLGROUP') continue;
+			if (child.classList.contains('table-column-resizer-cols')) {
+				child.remove();
+				break;
+			}
+			for (let c = 0; c < child.children.length; c++) {
+				const col = child.children[c];
+				if (col.tagName === 'COL') clearColumnBox(col as HTMLElement);
+			}
+		}
 		Array.from(table.rows).forEach((row) => {
-			Array.from(row.cells).forEach((cell) => {
-				if (!cell.style.width && !cell.style.minWidth && !cell.style.maxWidth) return;
-				setElementCss(cell, { width: '', minWidth: '', maxWidth: '' });
-			});
+			Array.from(row.cells).forEach((cell) => clearColumnBox(cell));
 		});
 	}
 
@@ -588,29 +713,73 @@ export default class TableColumnResizerPlugin extends Plugin {
 			measured.push({ index: cell.cellIndex, styleWidth: cell.style.width });
 		});
 		storeColumnWidths(this.tableWidths, tableId, columnWidthsFromStyles(measured));
-		await this.saveData({ settings: this.settings, tableWidths: this.tableWidths });
+		await this.persist();
 	}
 
 	/** Persist one column when the rendered table is already gone. Does not touch the note. */
 	private async saveDraggedColumn(tableId: string, column: number, width: number) {
 		commitColumnWidth(this.tableWidths, tableId, column, width);
-		await this.saveData({ settings: this.settings, tableWidths: this.tableWidths });
+		await this.persist();
 	}
 
 	/**
-	 * Stable id: source path + hash of the table's text content.
-	 * Widths survive restarts and edits elsewhere in the note; they reset
-	 * when the table's own content changes.
+	 * Stable id: source path + hash of trimmed cell text, ignoring alignment
+	 * rows. Pipe padding does not change it. A table with no rows falls back
+	 * to the raw text, which is the 1.1.2 id.
 	 */
 	getTableId(table: HTMLTableElement, sourcePath: string): string {
-		return buildTableId(tableAsIdSource(table), sourcePath);
+		return stableTableIdFromRows(sourcePath, cellGrid(table), table.textContent ?? '');
+	}
+
+	/** Index of this table among tables from the same note in its editor or preview. */
+	private slotIndex(table: HTMLTableElement, sourcePath: string): number {
+		const root = dragRootForTable(table);
+		if (!root) return 0;
+		const tables = root.getElementsByTagName('table');
+		let index = 0;
+		for (let i = 0; i < tables.length; i++) {
+			const candidate = tables[i];
+			if (candidate === table) return index;
+			const path = this.sourcePathForTable(candidate, this.hostPathForTable(candidate));
+			if (path === sourcePath) index++;
+		}
+		return index;
+	}
+
+	/**
+	 * The click that follows a drag lands on whatever cell is under the pointer
+	 * (often the first cell) and Obsidian selects it. Swallow that click.
+	 */
+	private suppressClickAfterDrag(doc: Document | null, table: HTMLElement | null): void {
+		if (!doc) return;
+		const stop = (event: Event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			if (table) clearLivePreviewSelection(table);
+		};
+		// mouseup and click are separate events. Removing both on mouseup would
+		// let the click through, and that click is what selects cell A1.
+		const onMouseUp = (event: Event) => {
+			stop(event);
+			doc.removeEventListener('mouseup', onMouseUp, true);
+		};
+		const onClick = (event: Event) => {
+			stop(event);
+			doc.removeEventListener('click', onClick, true);
+		};
+		doc.addEventListener('mouseup', onMouseUp, true);
+		doc.addEventListener('click', onClick, true);
+		const win = doc.defaultView;
+		if (table && win) {
+			win.requestAnimationFrame(() => clearLivePreviewSelection(table));
+			// The widget can apply .is-selected after the click event returns.
+			win.setTimeout(() => clearLivePreviewSelection(table), 0);
+		}
 	}
 
 	/** Drop saved widths for files that no longer exist, and cap entries per file. */
 	private pruneStaleWidths(): boolean {
 		const ids = Object.keys(this.tableWidths);
-		if (ids.length === 0) return false;
-
 		const idsByFile = new Map<string, string[]>();
 		for (const id of ids) {
 			const sep = id.lastIndexOf('::');
@@ -625,6 +794,7 @@ export default class TableColumnResizerPlugin extends Plugin {
 		idsByFile.forEach((fileIds, path) => {
 			if (!this.app.vault.getAbstractFileByPath(path)) {
 				fileIds.forEach((id) => delete this.tableWidths[id]);
+				delete this.tableSlots[path];
 				removed = true;
 				return;
 			}
@@ -636,11 +806,28 @@ export default class TableColumnResizerPlugin extends Plugin {
 			}
 		});
 
+		for (const path of Object.keys(this.tableSlots)) {
+			if (!path) continue;
+			if (!this.app.vault.getAbstractFileByPath(path)) {
+				delete this.tableSlots[path];
+				removed = true;
+			}
+		}
+
 		return removed;
 	}
 
 	async saveSettings() {
-		await this.saveData({ settings: this.settings, tableWidths: this.tableWidths });
+		await this.persist();
+	}
+
+	/** Settings, widths, and slot map. Nothing here is written into the note. */
+	private async persist() {
+		await this.saveData({
+			settings: this.settings,
+			tableWidths: this.tableWidths,
+			tableSlots: this.tableSlots,
+		});
 	}
 
 	async setEnabled(value: boolean) {
