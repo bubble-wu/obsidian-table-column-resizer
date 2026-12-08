@@ -620,11 +620,16 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     this.dragMoved = false;
     /** Document the in-progress drag attached listeners and the cursor class to. */
     this.dragDoc = null;
+    /** Full-height line shown only while a drag is in progress. */
+    this.guideEl = null;
     /**
      * Editor or reading-view root the drag started in. A rebuilt widget is
      * looked up only inside this root, so another pane cannot be adopted.
      */
     this.dragRoot = null;
+    this.observedTables = /* @__PURE__ */ new WeakSet();
+    this.repositionScheduled = false;
+    this.watchedDocs = /* @__PURE__ */ new Set();
     this.handlePointerMove = (e) => {
       if (!this.isResizing)
         return;
@@ -643,6 +648,8 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
       );
       this.dragWidth = newWidth;
       this.setColumnWidth(table, this.currentColumn, newWidth);
+      this.placeGuide(table);
+      clearLivePreviewSelection(table);
     };
     this.handlePointerUp = (e) => {
       if (!this.isResizing)
@@ -737,6 +744,9 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
       table.setAttribute("data-table-id", tableId);
     }
     this.applySavedWidths(table, sourcePath);
+    this.positionHandles(table);
+    this.observeTable(table);
+    this.watchDocument(table.ownerDocument);
   }
   /**
    * One handle per header cell except the last column, whose right edge is
@@ -782,6 +792,94 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
       handle.addEventListener("click", swallow);
       cell.appendChild(handle);
     }
+    this.positionHandles(table);
+  }
+  /**
+   * Place each handle so its box is centered on the header cell's right
+   * border. Fixed, rather than absolute inside the cell: the next cell
+   * covers (and the table clips) the overflowing half, including the
+   * border pixel a person actually grabs.
+   */
+  positionHandles(table) {
+    const header = table.rows[0];
+    if (!header)
+      return;
+    const last = header.cells.length - 1;
+    for (let i = 0; i < last; i++) {
+      const cell = header.cells[i];
+      const handle = handlesInCell(cell).find((candidate) => candidate.parentElement === cell);
+      if (!handle)
+        continue;
+      const rect = cell.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1)
+        continue;
+      const styledLeft = Number.parseFloat(handle.style.left);
+      const styledTop = Number.parseFloat(handle.style.top);
+      let left = Number.isFinite(styledLeft) ? styledLeft : 0;
+      let top = Number.isFinite(styledTop) ? styledTop : 0;
+      if (!Number.isFinite(styledLeft) || !Number.isFinite(styledTop)) {
+        setElementCss(handle, { position: "fixed", left: "0px", top: "0px", right: "auto" });
+      }
+      const origin = handle.getBoundingClientRect();
+      left += rect.right - 6 - origin.left;
+      top += rect.top - origin.top;
+      setElementCss(handle, {
+        position: "fixed",
+        left: `${left}px`,
+        top: `${top}px`,
+        width: "12px",
+        height: `${rect.height}px`,
+        right: "auto"
+      });
+    }
+  }
+  /** Follow layout. A table often has no box on the frame it is first built. */
+  observeTable(table) {
+    if (this.observedTables.has(table))
+      return;
+    this.observedTables.add(table);
+    const win = table.ownerDocument.defaultView;
+    const Resize = win == null ? void 0 : win.ResizeObserver;
+    if (!Resize)
+      return;
+    const observer = new Resize(() => {
+      if (table.isConnected)
+        this.positionHandles(table);
+    });
+    observer.observe(table);
+    this.register(() => observer.disconnect());
+  }
+  /** Scroll and resize move the cells; the fixed handles have to follow. */
+  scheduleReposition() {
+    if (this.repositionScheduled || this.isResizing)
+      return;
+    this.repositionScheduled = true;
+    const win = window;
+    win.requestAnimationFrame(() => {
+      this.repositionScheduled = false;
+      this.forEachOpenDocument((doc) => {
+        doc.querySelectorAll("table[data-resizable]").forEach((node) => {
+          const table = asTable(node);
+          if (table)
+            this.positionHandles(table);
+        });
+      });
+    });
+  }
+  watchDocument(doc) {
+    var _a;
+    if (this.watchedDocs.has(doc))
+      return;
+    this.watchedDocs.add(doc);
+    const onMove = () => this.scheduleReposition();
+    doc.addEventListener("scroll", onMove, true);
+    (_a = doc.defaultView) == null ? void 0 : _a.addEventListener("resize", onMove);
+    this.register(() => {
+      var _a2;
+      doc.removeEventListener("scroll", onMove, true);
+      (_a2 = doc.defaultView) == null ? void 0 : _a2.removeEventListener("resize", onMove);
+      this.watchedDocs.delete(doc);
+    });
   }
   applySavedWidths(table, sourcePath) {
     if (normalizedCellsContent(cellGrid(table), "") === "")
@@ -860,16 +958,19 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     doc.addEventListener("pointerup", this.handlePointerUp, true);
     doc.addEventListener("pointercancel", this.handlePointerUp, true);
     clearLivePreviewSelection(table);
+    this.placeGuide(table);
   }
   endResize() {
     this.isResizing = false;
     const doc = this.dragDoc;
+    this.removeGuide();
     this.dragDoc = null;
     if (doc) {
       doc.removeEventListener("pointermove", this.handlePointerMove, true);
       doc.removeEventListener("pointerup", this.handlePointerUp, true);
       doc.removeEventListener("pointercancel", this.handlePointerUp, true);
       doc.body.classList.remove("table-resizing");
+      doc.querySelectorAll(".table-column-resizer-guide").forEach((guide) => guide.remove());
     }
     if (this.currentTable) {
       this.currentTable.removeAttribute("data-resizing");
@@ -881,6 +982,30 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     this.dragWidth = 0;
     this.dragMoved = false;
     this.dragRoot = null;
+  }
+  /** A 2px line centered on the column border, from the table top to its bottom. */
+  placeGuide(table) {
+    var _a, _b;
+    const header = (_a = table.rows[0]) == null ? void 0 : _a.cells[this.currentColumn];
+    if (!header)
+      return;
+    const doc = table.ownerDocument;
+    if (!this.guideEl || !this.guideEl.isConnected || this.guideEl.ownerDocument !== doc) {
+      (_b = this.guideEl) == null ? void 0 : _b.remove();
+      this.guideEl = doc.body.createDiv({ cls: "table-column-resizer-guide" });
+    }
+    const tableRect = table.getBoundingClientRect();
+    const borderX = header.getBoundingClientRect().right;
+    setElementCss(this.guideEl, {
+      top: `${tableRect.top}px`,
+      left: `${borderX - 1}px`,
+      height: `${tableRect.height}px`
+    });
+  }
+  removeGuide() {
+    var _a;
+    (_a = this.guideEl) == null ? void 0 : _a.remove();
+    this.guideEl = null;
   }
   /**
    * The Live Preview widget is often rebuilt while the pointer is down.
@@ -929,6 +1054,7 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
         return;
       applyColumnBox(cell, px, styles);
     });
+    this.positionHandles(table);
   }
   clearColumnWidths(table) {
     table.removeAttribute("data-column-widths");
