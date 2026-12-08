@@ -303,9 +303,15 @@ async function handleCenters(page, tableSelector) {
 	return page.evaluate((selector) => {
 		const table = document.querySelector(selector);
 		if (!table) return [];
-		return [...table.querySelectorAll('th')].slice(0, -1).map((cell) => {
-			const handle = cell.querySelector('.table-column-resizer');
+		const header = table.rows[0];
+		if (!header) return [];
+		const anchor = table.parentElement;
+		return [...header.cells].slice(0, -1).map((cell, index) => {
+			const handle = [...anchor.children].find(
+				(child) => child.classList.contains('table-column-resizer') && child.getAttribute('data-col') === String(index)
+			);
 			const cellBox = cell.getBoundingClientRect();
+			if (!handle) return { border: cellBox.right, center: Number.NaN };
 			const handleBox = handle.getBoundingClientRect();
 			return { border: cellBox.right, center: handleBox.left + handleBox.width / 2 };
 		});
@@ -319,6 +325,50 @@ function assertCenters(centers, where) {
 			throw new Error(`${where} handle center ${item.center} is not on the border ${item.border}`);
 		}
 	}
+}
+
+async function assertNoDetachedWatchers(page, where) {
+	const info = await page.evaluate(() => {
+		const plugin = app.plugins.plugins['table-column-resizer'];
+		let tracked = 0;
+		let detached = 0;
+		plugin.tableWatchers.forEach((_observer, table) => {
+			tracked += 1;
+			if (!table.isConnected) detached += 1;
+		});
+		return { tracked, detached, connected: document.querySelectorAll('table[data-resizable]').length };
+	});
+	if (info.detached !== 0 || info.tracked > info.connected) {
+		throw new Error(`Table observers leaked ${where}: ${JSON.stringify(info)}`);
+	}
+}
+
+async function assertHandlesFollowLayoutShift(page, tableSelector) {
+	const before = await page.evaluate((selector) => {
+		const table = document.querySelector(selector);
+		const box = table.getBoundingClientRect();
+		return { top: box.top, height: box.height };
+	}, tableSelector);
+	await page.evaluate((selector) => {
+		const table = document.querySelector(selector);
+		const anchor = table.parentElement;
+		const spacer = document.createElement('div');
+		spacer.id = 'tcr-layout-spacer';
+		spacer.style.height = '180px';
+		anchor.parentElement.insertBefore(spacer, anchor);
+	}, tableSelector);
+	await sleep(50);
+	const after = await page.evaluate((selector) => {
+		const table = document.querySelector(selector);
+		const box = table.getBoundingClientRect();
+		return { top: box.top, height: box.height };
+	}, tableSelector);
+	if (after.top < before.top + 120) throw new Error(`Layout shift did not move the table (${before.top} -> ${after.top})`);
+	if (Math.abs(after.height - before.height) > 1) throw new Error(`Layout shift resized the table (${before.height} -> ${after.height})`);
+	assertCenters(await handleCenters(page, tableSelector), 'reading view after a layout shift');
+	await page.evaluate(() => document.getElementById('tcr-layout-spacer')?.remove());
+	await sleep(50);
+	assertCenters(await handleCenters(page, tableSelector), 'reading view after the layout shift is removed');
 }
 
 async function assertGuideDuringDrag(page, tableSelector) {
@@ -394,17 +444,21 @@ async function main() {
 		await waitFor(async () => (await page.locator('.cm-table-widget table').count()) > 0, 'live preview table', 30000);
 		await waitFor(async () => {
 			const layout = await page.locator('.cm-table-widget').evaluateAll((widgets) =>
-				widgets.map((widget) => [...widget.querySelectorAll('th')].map((cell) => cell.querySelectorAll('.table-column-resizer').length))
+				widgets.map((widget) => {
+					const headers = widget.querySelectorAll('th').length;
+					const handles = widget.querySelectorAll('.table-column-resizer').length;
+					const inLast = widget.querySelector('tr:first-child th:last-child .table-column-resizer, thead th:last-child .table-column-resizer');
+					return headers > 1 && handles === headers - 1 && !inLast;
+				})
 			);
-			const counts = layout[0];
-			return counts && counts.length > 1 && counts[counts.length - 1] === 0 && counts.slice(0, -1).every((count) => count === 1);
+			return layout[0] === true;
 		}, 'one handle on every column but the last', 20000);
 
 		const layout = await page.locator('.cm-table-widget').evaluateAll((widgets) =>
 			widgets.map((widget) => ({
 				th: widget.querySelectorAll('th').length,
 				handles: widget.querySelectorAll('.table-column-resizer').length,
-				perHeader: [...widget.querySelectorAll('th')].map((cell) => cell.querySelectorAll('.table-column-resizer').length),
+				inCells: widget.querySelectorAll('th .table-column-resizer').length,
 			}))
 		);
 		console.log('table layout', JSON.stringify(layout));
@@ -474,6 +528,8 @@ async function main() {
 			throw new Error(`Edit+undo wiped widths. Before ${beforeEdit} after ${JSON.stringify(readWidths(vault))}`);
 		}
 		pass('edit and undo keep widths');
+		await assertNoDetachedWatchers(page, 'after a live preview rebuild');
+		pass('rebuilding a table releases its observer');
 
 		await page.locator('.cm-table-widget td', { hasText: 'Grace' }).first().click();
 		await page.keyboard.type('Z');
@@ -496,10 +552,15 @@ async function main() {
 		const readingTable = (await page.locator('.markdown-reading-view table').count())
 			? '.markdown-reading-view table'
 			: '.markdown-preview-view table';
-		const readingHandle = page.locator(`${readingTable} .table-column-resizer`).first();
+		const readingRoot = readingTable.startsWith('.markdown-reading-view')
+			? '.markdown-reading-view'
+			: '.markdown-preview-view';
+		const readingHandle = page.locator(`${readingRoot} .table-column-resizer`).first();
 		await readingHandle.waitFor({ timeout: 10000 });
 		assertCenters(await handleCenters(page, readingTable), 'reading view');
 		pass('reading view handle is centered on the column border');
+		await assertHandlesFollowLayoutShift(page, readingTable);
+		pass('reading view handles stay on the border after a layout shift');
 		const readingBefore = readingWidth;
 		await dragHandle(page, readingHandle, 90, () => assertGuideDuringDrag(page, readingTable));
 		if ((await page.locator('.table-column-resizer-guide').count()) !== 0) throw new Error('Reading-view guide remained after the drag');
@@ -529,6 +590,8 @@ async function main() {
 		const afterSwitch = await columnWidth(page, '.cm-table-widget th');
 		if (Math.abs(afterSwitch - lpAgain) > 20) throw new Error(`Width changed across notes (${lpAgain} -> ${afterSwitch})`);
 		pass('switching notes keeps widths');
+		await assertNoDetachedWatchers(page, 'after switching notes');
+		pass('switching notes does not keep observers for removed tables');
 
 		const beforeReload = await columnWidth(page, '.cm-table-widget th');
 		const saved = JSON.stringify(readWidths(vault));

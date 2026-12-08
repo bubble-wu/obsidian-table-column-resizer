@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.2] - 2026-12-08
+
+### Fixed
+- Resize handles stay on the column border when content above a table expands or collapses. They are positioned on the table's wrapper, which moves with the table
+- Observers attached to a table are released when that table is removed, including when switching notes or when Live Preview rebuilds the table
+
 ## [1.2.1] - 2026-12-08
 
 ### Changed
