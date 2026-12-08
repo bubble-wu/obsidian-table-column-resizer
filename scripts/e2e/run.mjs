@@ -277,17 +277,91 @@ async function clickOutsideTable(page) {
 	await page.locator('.cm-header-1, h1').first().click();
 }
 
-async function dragHandle(page, handle, deltaX) {
+async function dragHandle(page, handle, deltaX, during) {
 	const box = await handle.boundingBox();
 	if (!box) throw new Error('Resize handle has no box');
+	const y = box.y + Math.min(Math.max(box.height / 2, 8), box.height - 4);
 	const x = box.x + box.width / 2;
-	const y = box.y + Math.min(box.height / 2, 12);
+	const hit = await page.evaluate(({ px, py }) => {
+		const el = document.elementFromPoint(px, py);
+		const ok = !!(el && (el.classList.contains('table-column-resizer') || el.closest('.table-column-resizer')));
+		const name = el ? `${el.tagName}.${String(el.className).split(' ')[0]}` : 'null';
+		return { ok, name };
+	}, { px: x, py: y });
+	if (!hit.ok) throw new Error(`Pointer at the handle center does not hit the resize handle at ${x},${y} (hit ${hit.name})`);
 	await page.mouse.move(x, y);
 	await page.mouse.down();
-	await page.mouse.move(x + deltaX, y, { steps: 25 });
+	await page.mouse.move(x + deltaX / 2, y, { steps: 12 });
+	if (during) await during();
+	await page.mouse.move(x + deltaX, y, { steps: 12 });
 	await page.mouse.up();
 	await page.mouse.move(40, 40);
 	await sleep(500);
+}
+
+async function handleCenters(page, tableSelector) {
+	return page.evaluate((selector) => {
+		const table = document.querySelector(selector);
+		if (!table) return [];
+		return [...table.querySelectorAll('th')].slice(0, -1).map((cell) => {
+			const handle = cell.querySelector('.table-column-resizer');
+			const cellBox = cell.getBoundingClientRect();
+			const handleBox = handle.getBoundingClientRect();
+			return { border: cellBox.right, center: handleBox.left + handleBox.width / 2 };
+		});
+	}, tableSelector);
+}
+
+function assertCenters(centers, where) {
+	if (!centers.length) throw new Error(`No handles to measure in ${where}`);
+	for (const item of centers) {
+		if (Math.abs(item.center - item.border) > 1) {
+			throw new Error(`${where} handle center ${item.center} is not on the border ${item.border}`);
+		}
+	}
+}
+
+async function assertGuideDuringDrag(page, tableSelector) {
+	const metrics = await page.evaluate((selector) => {
+		const table = document.querySelector(selector);
+		const guide = document.querySelector('.table-column-resizer-guide');
+		if (!table || !guide) return { missing: !guide };
+		const tableBox = table.getBoundingClientRect();
+		const guideBox = guide.getBoundingClientRect();
+		return {
+			tableTop: tableBox.top,
+			tableBottom: tableBox.bottom,
+			guideTop: guideBox.top,
+			guideBottom: guideBox.bottom,
+		};
+	}, tableSelector);
+	if (metrics.missing) throw new Error('Guide line is missing during the drag');
+	if (Math.abs(metrics.guideTop - metrics.tableTop) > 1 || Math.abs(metrics.guideBottom - metrics.tableBottom) > 1) {
+		throw new Error(`Guide does not span the table: ${JSON.stringify(metrics)}`);
+	}
+}
+
+async function livePreviewOverflow(page) {
+	return page.evaluate(() => {
+		const wrap = document.querySelector('.cm-table-widget > .table-wrapper') || document.querySelector('.cm-table-widget .table-wrapper');
+		if (!wrap) return null;
+		const parent = wrap.getBoundingClientRect();
+		const table = wrap.querySelector('table');
+		const tableBox = table ? table.getBoundingClientRect() : null;
+		const handles = [...wrap.querySelectorAll('.table-column-resizer')].map((handle) => handle.getBoundingClientRect());
+		const overflow = getComputedStyle(wrap).overflowX;
+		const handlePast = handles.some((box) => box.right > parent.right + 1 || box.left < parent.left - 1);
+		const tablePast = tableBox ? tableBox.right > parent.right + 1 || tableBox.left < parent.left - 1 : true;
+		const scrolls = overflow === 'auto' || overflow === 'scroll';
+		return {
+			scroll: wrap.scrollWidth,
+			client: wrap.clientWidth,
+			overflow,
+			handlePast,
+			tablePast,
+			scrollbar: scrolls && wrap.scrollWidth > wrap.clientWidth,
+		};
+	});
 }
 
 async function stopObsidian(child) {
@@ -343,9 +417,24 @@ async function main() {
 		if (lastHasHandle !== 0) throw new Error('Last column has a resize handle');
 		pass('last column has no handle');
 
+		assertCenters(await handleCenters(page, '.cm-table-widget table'), 'Live Preview');
+		pass('live preview handle is centered on the column border');
+		const overflowBefore = await livePreviewOverflow(page);
+		if (!overflowBefore) throw new Error('Live Preview table wrapper was not found');
+		if (overflowBefore.handlePast || overflowBefore.tablePast || overflowBefore.scrollbar) {
+			throw new Error(`Live Preview wrapper overflows before drag ${JSON.stringify(overflowBefore)}`);
+		}
+		pass('live preview table wrapper does not overflow horizontally');
+
 		const firstHandle = page.locator('.cm-table-widget .table-column-resizer').first();
 		const before = await columnWidth(page, '.cm-table-widget th');
-		await dragHandle(page, firstHandle, 140);
+		await dragHandle(page, firstHandle, 140, () => assertGuideDuringDrag(page, '.cm-table-widget table'));
+		if ((await page.locator('.table-column-resizer-guide').count()) !== 0) throw new Error('Guide line remained after the drag');
+		pass('drag guide spans the table and is removed afterwards');
+		const overflowAfter = await livePreviewOverflow(page);
+		if (overflowAfter && (overflowAfter.handlePast || overflowAfter.tablePast || overflowAfter.scrollbar)) {
+			throw new Error(`Live Preview wrapper overflows after drag ${JSON.stringify(overflowAfter)}`);
+		}
 		const after = await columnWidth(page, '.cm-table-widget th');
 		if (!(await page.locator('.cm-table-widget table').count())) throw new Error('Table was replaced by source');
 		const selected = await page.locator('.cm-table-widget .is-selected').count();
@@ -404,10 +493,17 @@ async function main() {
 			: '.markdown-preview-view th';
 		const readingWidth = await columnWidth(page, readingSelector);
 		if (Math.abs(readingWidth - lpWidth) > 20) throw new Error(`Reading width ${readingWidth} does not match Live Preview ${lpWidth}`);
-		const readingHandle = page.locator('.markdown-reading-view .table-column-resizer, .markdown-preview-view .table-column-resizer').first();
+		const readingTable = (await page.locator('.markdown-reading-view table').count())
+			? '.markdown-reading-view table'
+			: '.markdown-preview-view table';
+		const readingHandle = page.locator(`${readingTable} .table-column-resizer`).first();
 		await readingHandle.waitFor({ timeout: 10000 });
+		assertCenters(await handleCenters(page, readingTable), 'reading view');
+		pass('reading view handle is centered on the column border');
 		const readingBefore = readingWidth;
-		await dragHandle(page, readingHandle, 90);
+		await dragHandle(page, readingHandle, 90, () => assertGuideDuringDrag(page, readingTable));
+		if ((await page.locator('.table-column-resizer-guide').count()) !== 0) throw new Error('Reading-view guide remained after the drag');
+		pass('reading view drag guide spans the table and is removed afterwards');
 		const readingAfter = await columnWidth(page, readingSelector);
 		if (readingAfter < readingBefore + 30) throw new Error(`Reading view drag did nothing (${readingBefore} -> ${readingAfter})`);
 		if (widthEntries(vault).length === 0) throw new Error('Reading view drag wiped widths');

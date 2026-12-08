@@ -6,7 +6,7 @@ An Obsidian plugin that lets you resize Markdown table columns by dragging their
 
 **Download:** [Open in Obsidian](https://obsidian.md/plugins?id=table-column-resizer) · [Latest release](https://github.com/bubble-wu/obsidian-table-column-resizer/releases/latest) (`main.js`, `manifest.json`, `styles.css`)
 
-![Drag to resize table columns in reading view](screenshots/demo.gif)
+![Drag to resize table columns in Live Preview and reading view](screenshots/demo.gif)
 
 **Author**: [bubble](https://github.com/bubble-wu)
 

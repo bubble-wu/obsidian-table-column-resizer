@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.1] - 2026-12-08
+
+### Changed
+- The resize handle is centered on the column border. Hovering shows a short mark in the header cell. While dragging, a guide line runs the full height of the table and disappears when the drag ends
+
+### Fixed
+- Live Preview no longer shows a horizontal scrollbar under the table from the resize handle
+
 ## [1.2.0] - 2026-12-07
 
 ### Added
