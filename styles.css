@@ -1,14 +1,18 @@
 /* ================= Table Column Resizer ================= */
 
 /*
- * Hit target centered on the column border: 12px wide, 6px on each side.
- * `position` and the box are set from the header cell in script. Fixed
- * positioning keeps the half that crosses the border above the next cell;
- * a table cell clips that overflow, so absolute positioning inside the cell
- * cannot receive the press.
+ * The handle's box. It is a child of the table's wrapper (the anchor), not
+ * of the header cell, and it is centered on the column border: 12px wide,
+ * 6px on each side. Living in the wrapper keeps it on the border when
+ * content above the table expands or collapses, and keeps the next cell
+ * from covering the half that crosses the border.
  */
+.table-column-resizer-anchor {
+	position: relative;
+}
+
 .table-column-resizer {
-	position: fixed;
+	position: absolute;
 	width: 12px;
 	cursor: col-resize;
 	pointer-events: auto;

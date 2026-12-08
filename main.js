@@ -546,29 +546,82 @@ function handlesInCell(cell) {
     handles.push(found[i]);
   return handles;
 }
+var ANCHOR_CLASS = "table-column-resizer-anchor";
+function anchorOf(table) {
+  const parent = table.parentElement;
+  if (!(parent == null ? void 0 : parent.classList.contains(ANCHOR_CLASS)))
+    return null;
+  return parent;
+}
+function ensureAnchor(table) {
+  const parent = table.parentElement;
+  if (!parent)
+    return null;
+  if (parent.classList.contains(ANCHOR_CLASS) || parent.classList.contains("table-wrapper") || parent.classList.contains("el-table")) {
+    parent.classList.add(ANCHOR_CLASS);
+    return parent;
+  }
+  const anchor = parent.ownerDocument.createElement("div");
+  anchor.className = ANCHOR_CLASS;
+  parent.insertBefore(anchor, table);
+  anchor.appendChild(table);
+  return anchor;
+}
+function directHandles(anchor) {
+  const handles = [];
+  for (let i = 0; i < anchor.children.length; i++) {
+    const child = anchor.children[i];
+    if (child.classList.contains("table-column-resizer"))
+      handles.push(child);
+  }
+  return handles;
+}
+function handleForColumn(anchor, column) {
+  const wanted = String(column);
+  const handles = directHandles(anchor);
+  for (let i = 0; i < handles.length; i++) {
+    if (handles[i].getAttribute("data-col") === wanted)
+      return handles[i];
+  }
+  return null;
+}
 function handlesLookRight(table) {
   const header = table.rows[0];
-  if (!header)
+  const anchor = anchorOf(table);
+  if (!header || !anchor)
     return false;
-  const last = header.cells.length - 1;
+  const expected = header.cells.length - 1;
+  if (expected < 0)
+    return false;
+  const handles = directHandles(anchor);
+  if (handles.length !== expected)
+    return false;
+  for (let i = 0; i < expected; i++) {
+    const handle = handleForColumn(anchor, i);
+    if (!handle)
+      return false;
+    if (handle.getAttribute("data-source-path") == null)
+      return false;
+  }
   for (let i = 0; i < header.cells.length; i++) {
-    const handles = handlesInCell(header.cells[i]);
-    if (i === last) {
-      if (handles.length)
-        return false;
-      continue;
-    }
-    if (handles.length !== 1)
-      return false;
-    const handle = handles[0];
-    if (handle.parentElement !== header.cells[i])
-      return false;
-    if (header.cells[i].lastElementChild !== handle)
-      return false;
-    if (handle.getAttribute("data-col") !== String(i))
+    if (handlesInCell(header.cells[i]).length)
       return false;
   }
   return true;
+}
+function tableForHandle(handle) {
+  const inside = asTable(handle.closest("table"));
+  if (inside)
+    return inside;
+  const anchor = handle.parentElement;
+  if (!anchor)
+    return null;
+  for (let i = 0; i < anchor.children.length; i++) {
+    const table = asTable(anchor.children[i]);
+    if (table)
+      return table;
+  }
+  return null;
 }
 function handleElementFromEvent(event) {
   const target = event.target;
@@ -627,7 +680,8 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
      * looked up only inside this root, so another pane cannot be adopted.
      */
     this.dragRoot = null;
-    this.observedTables = /* @__PURE__ */ new WeakSet();
+    /** Resize observers for tables that are still in the document. */
+    this.tableWatchers = /* @__PURE__ */ new Map();
     this.repositionScheduled = false;
     this.watchedDocs = /* @__PURE__ */ new Set();
     this.handlePointerMove = (e) => {
@@ -709,6 +763,7 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
   }
   onunload() {
     this.endResize();
+    this.releaseAllWatchers();
   }
   processTables(element, context) {
     if (!this.settings.enabled)
@@ -750,29 +805,28 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
   }
   /**
    * One handle per header cell except the last column, whose right edge is
-   * the table edge. Existing handles are kept when they already match.
+   * the table edge. Handles sit on the anchor, not in the cell.
    */
   ensureHandles(table, sourcePath) {
+    var _a;
     const headerRow = table.rows[0];
     if (!headerRow)
       return;
+    const anchor = ensureAnchor(table);
+    if (!anchor)
+      return;
     const last = headerRow.cells.length - 1;
     for (let i = 0; i < headerRow.cells.length; i++) {
-      const cell = headerRow.cells[i];
-      const found = handlesInCell(cell);
+      handlesInCell(headerRow.cells[i]).forEach((handle2) => handle2.remove());
       if (i === last) {
-        found.forEach((handle2) => handle2.remove());
+        (_a = handleForColumn(anchor, i)) == null ? void 0 : _a.remove();
         continue;
       }
-      for (let extra = 1; extra < found.length; extra++)
-        found[extra].remove();
-      const existing = found[0];
-      if (existing && existing.getAttribute("data-col") === String(i) && existing.getAttribute("data-source-path") === sourcePath) {
-        cell.appendChild(existing);
+      const existing = handleForColumn(anchor, i);
+      if (existing && existing.getAttribute("data-source-path") === sourcePath)
         continue;
-      }
       existing == null ? void 0 : existing.remove();
-      const handle = cell.createDiv({
+      const handle = anchor.createDiv({
         cls: "table-column-resizer",
         attr: {
           "data-col": String(i),
@@ -790,66 +844,99 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
       };
       handle.addEventListener("mousedown", swallow);
       handle.addEventListener("click", swallow);
-      cell.appendChild(handle);
     }
+    directHandles(anchor).forEach((handle) => {
+      var _a2;
+      const column = Number.parseInt((_a2 = handle.getAttribute("data-col")) != null ? _a2 : "", 10);
+      if (!Number.isInteger(column) || column < 0 || column >= last)
+        handle.remove();
+    });
     this.positionHandles(table);
   }
   /**
    * Place each handle so its box is centered on the header cell's right
-   * border. Fixed, rather than absolute inside the cell: the next cell
-   * covers (and the table clips) the overflowing half, including the
-   * border pixel a person actually grabs.
+   * border. Coordinates are relative to the anchor, which moves with the
+   * table when surrounding content expands, collapses, or scrolls.
    */
   positionHandles(table) {
+    var _a, _b, _c;
     const header = table.rows[0];
-    if (!header)
+    const anchor = anchorOf(table);
+    if (!header || !anchor)
       return;
+    const anchorRect = anchor.getBoundingClientRect();
+    const anchorStyle = (_a = anchor.ownerDocument.defaultView) == null ? void 0 : _a.getComputedStyle(anchor);
+    const borderLeft = Number.parseFloat((_b = anchorStyle == null ? void 0 : anchorStyle.borderLeftWidth) != null ? _b : "") || 0;
+    const borderTop = Number.parseFloat((_c = anchorStyle == null ? void 0 : anchorStyle.borderTopWidth) != null ? _c : "") || 0;
     const last = header.cells.length - 1;
     for (let i = 0; i < last; i++) {
       const cell = header.cells[i];
-      const handle = handlesInCell(cell).find((candidate) => candidate.parentElement === cell);
-      if (!handle)
+      const handle = handleForColumn(anchor, i);
+      if (!cell || !handle)
         continue;
       const rect = cell.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1)
         continue;
-      const styledLeft = Number.parseFloat(handle.style.left);
-      const styledTop = Number.parseFloat(handle.style.top);
-      let left = Number.isFinite(styledLeft) ? styledLeft : 0;
-      let top = Number.isFinite(styledTop) ? styledTop : 0;
-      if (!Number.isFinite(styledLeft) || !Number.isFinite(styledTop)) {
-        setElementCss(handle, { position: "fixed", left: "0px", top: "0px", right: "auto" });
-      }
-      const origin = handle.getBoundingClientRect();
-      left += rect.right - 6 - origin.left;
-      top += rect.top - origin.top;
       setElementCss(handle, {
-        position: "fixed",
-        left: `${left}px`,
-        top: `${top}px`,
+        position: "absolute",
+        left: `${rect.right - anchorRect.left - borderLeft - 6}px`,
+        top: `${rect.top - anchorRect.top - borderTop}px`,
         width: "12px",
         height: `${rect.height}px`,
         right: "auto"
       });
     }
   }
-  /** Follow layout. A table often has no box on the frame it is first built. */
+  /**
+   * Follow size. A table often has no box on the frame it is first built.
+   * Position-only shifts are handled by the anchor, so this does not need
+   * to see those. The observer is dropped when the table leaves the document.
+   */
   observeTable(table) {
-    if (this.observedTables.has(table))
+    var _a;
+    if (this.tableWatchers.has(table))
       return;
-    this.observedTables.add(table);
-    const win = table.ownerDocument.defaultView;
-    const Resize = win == null ? void 0 : win.ResizeObserver;
+    const Resize = (_a = table.ownerDocument.defaultView) == null ? void 0 : _a.ResizeObserver;
     if (!Resize)
       return;
     const observer = new Resize(() => {
-      if (table.isConnected)
-        this.positionHandles(table);
+      if (!table.isConnected) {
+        this.releaseTable(table);
+        return;
+      }
+      this.positionHandles(table);
     });
     observer.observe(table);
-    this.register(() => observer.disconnect());
+    this.tableWatchers.set(table, observer);
   }
-  /** Scroll and resize move the cells; the fixed handles have to follow. */
+  releaseTable(table) {
+    const observer = this.tableWatchers.get(table);
+    if (!observer)
+      return;
+    observer.disconnect();
+    this.tableWatchers.delete(table);
+  }
+  releaseAllWatchers() {
+    for (const table of [...this.tableWatchers.keys()])
+      this.releaseTable(table);
+  }
+  /** Drop observers whose tables were removed with this node. */
+  releaseDetachedTablesWithin(node) {
+    if (node.nodeType !== Node.ELEMENT_NODE)
+      return;
+    const el = node;
+    const tables = [];
+    if (el.tagName === "TABLE")
+      tables.push(el);
+    const nested = el.getElementsByTagName("table");
+    for (let i = 0; i < nested.length; i++)
+      tables.push(nested[i]);
+    for (let i = 0; i < tables.length; i++) {
+      if (!tables[i].isConnected)
+        this.releaseTable(tables[i]);
+    }
+  }
+  /** A pane resize can reflow columns. Scroll itself moves the anchor. */
   scheduleReposition() {
     if (this.repositionScheduled || this.isResizing)
       return;
@@ -867,17 +954,28 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     });
   }
   watchDocument(doc) {
-    var _a;
+    var _a, _b;
     if (this.watchedDocs.has(doc))
       return;
     this.watchedDocs.add(doc);
     const onMove = () => this.scheduleReposition();
     doc.addEventListener("scroll", onMove, true);
     (_a = doc.defaultView) == null ? void 0 : _a.addEventListener("resize", onMove);
+    const Mutation = (_b = doc.defaultView) == null ? void 0 : _b.MutationObserver;
+    const mutations = Mutation ? new Mutation((records) => {
+      for (let r = 0; r < records.length; r++) {
+        const removed = records[r].removedNodes;
+        for (let i = 0; i < removed.length; i++)
+          this.releaseDetachedTablesWithin(removed[i]);
+      }
+    }) : null;
+    if (mutations && doc.body)
+      mutations.observe(doc.body, { childList: true, subtree: true });
     this.register(() => {
       var _a2;
       doc.removeEventListener("scroll", onMove, true);
       (_a2 = doc.defaultView) == null ? void 0 : _a2.removeEventListener("resize", onMove);
+      mutations == null ? void 0 : mutations.disconnect();
       this.watchedDocs.delete(doc);
     });
   }
@@ -917,7 +1015,7 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     const handle = handleElementFromEvent(e);
     if (!handle)
       return false;
-    const table = asTable(handle.closest("table"));
+    const table = tableForHandle(handle);
     if (!table)
       return false;
     const column = Number.parseInt((_a = handle.getAttribute("data-col")) != null ? _a : "", 10);
@@ -1319,7 +1417,12 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
   }
   /** Remove handles and width flags under `root` (a document or an editor). */
   stripHandlesUnder(root) {
-    root.querySelectorAll("table[data-resizable], table[data-table-id], table[data-column-widths]").forEach((table) => {
+    root.querySelectorAll("table").forEach((node) => {
+      const table = asTable(node);
+      if (!table)
+        return;
+      this.releaseTable(table);
+      this.releaseAnchor(table);
       table.removeAttribute("data-resizable");
       table.removeAttribute("data-resizing");
       table.removeAttribute("data-table-id");
@@ -1328,6 +1431,22 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     root.querySelectorAll(".table-column-resizer").forEach((handle) => {
       handle.remove();
     });
+  }
+  /** Take our wrapper away. An Obsidian wrapper (`.el-table`, `.table-wrapper`) stays. */
+  releaseAnchor(table) {
+    const parent = table.parentElement;
+    if (!(parent == null ? void 0 : parent.classList.contains(ANCHOR_CLASS)))
+      return;
+    directHandles(parent).forEach((handle) => handle.remove());
+    if (parent.className !== ANCHOR_CLASS) {
+      parent.classList.remove(ANCHOR_CLASS);
+      return;
+    }
+    const grand = parent.parentElement;
+    if (!grand)
+      return;
+    grand.insertBefore(table, parent);
+    parent.remove();
   }
   /** Main window, plus any popout whose workspace leaf is open. */
   forEachOpenDocument(visit) {

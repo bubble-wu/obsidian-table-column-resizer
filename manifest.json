@@ -1,7 +1,7 @@
 {
 	"id": "table-column-resizer",
 	"name": "Table Column Resizer",
-	"version": "1.2.1",
+	"version": "1.2.2",
 	"minAppVersion": "0.15.0",
 	"description": "Drag to resize table columns in reading view and Live Preview. Supports mouse and touch.",
 	"author": "bubble",
