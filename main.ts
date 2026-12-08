@@ -5,10 +5,11 @@ import {
 	clampColumnWidth,
 	columnWidthsFromStyles,
 	commitColumnWidth,
+	mergeMeasuredWidths,
 	isLivePreviewTableWidget,
+	normalizedCellsContent,
 	resolveTableWidths,
 	stableTableIdFromRows,
-	storeColumnWidths,
 	stylesForColumnWidth,
 	TABLE_CHROME_SELECTOR,
 	type SlotMap,
@@ -187,6 +188,26 @@ function applyColumnBox(el: HTMLElement, px: string, styles: { width: string; mi
 	setElementCss(el, styles);
 }
 
+function paintedWidth(el: HTMLElement): string {
+	const variable = el.style.getPropertyValue(COLUMN_WIDTH_VAR).trim();
+	if (variable) return variable;
+	return el.style.width;
+}
+
+function columnElements(table: HTMLTableElement): HTMLElement[] {
+	for (let i = 0; i < table.children.length; i++) {
+		const child = table.children[i];
+		if (child.tagName !== 'COLGROUP') continue;
+		const cols: HTMLElement[] = [];
+		for (let c = 0; c < child.children.length; c++) {
+			const col = child.children[c];
+			if (col.tagName === 'COL') cols.push(col as HTMLElement);
+		}
+		return cols;
+	}
+	return [];
+}
+
 function clearColumnBox(el: HTMLElement): void {
 	el.classList.remove('table-column-width');
 	el.style.removeProperty(COLUMN_WIDTH_VAR);
@@ -219,24 +240,38 @@ function ensureColumnElements(table: HTMLTableElement): HTMLElement[] {
 	return cols;
 }
 
-function tableWithoutChrome(table: HTMLTableElement): HTMLTableElement {
-	if (!table.querySelector(TABLE_CHROME_SELECTOR)) return table;
-	const clone = table.cloneNode(true);
-	if (clone.nodeType !== Node.ELEMENT_NODE || (clone as Element).tagName !== 'TABLE') return table;
-	const copy = clone as HTMLTableElement;
-	const chrome = copy.querySelectorAll(TABLE_CHROME_SELECTOR);
-	for (let i = 0; i < chrome.length; i++) chrome[i].remove();
-	return copy;
+/**
+ * Text that identifies a cell.
+ * Live Preview keeps the previous render in a `display: none` wrapper and
+ * puts the real text in a second wrapper (a nested editor while the cell is
+ * open). Reading view has only the real text. Hashing both wrappers made the
+ * two views disagree, so each view stored its own width.
+ */
+function cellPlainText(cell: HTMLElement): string {
+	const wrappers = cell.querySelectorAll('.table-cell-wrapper');
+	if (wrappers.length > 0) {
+		const visible: HTMLElement[] = [];
+		for (let i = 0; i < wrappers.length; i++) {
+			const wrapper = wrappers[i] as HTMLElement;
+			if (wrapper.style.display === 'none') continue;
+			visible.push(wrapper);
+		}
+		const pool = visible.length > 0 ? visible : [wrappers[wrappers.length - 1] as HTMLElement];
+		const editor = pool.find((wrapper) => wrapper.querySelector('.cm-content'));
+		return (editor ?? pool[pool.length - 1]).textContent ?? '';
+	}
+	const clone = cell.cloneNode(true) as HTMLElement;
+	clone.querySelectorAll(`.table-column-resizer, ${TABLE_CHROME_SELECTOR}`).forEach((node) => node.remove());
+	return clone.textContent ?? '';
 }
 
-/** Trimmed cell texts, read after Live Preview chrome is removed. */
+/** Trimmed cell texts. Alignment chrome and hidden duplicates are not included. */
 function cellGrid(table: HTMLTableElement): string[][] {
-	const source = tableWithoutChrome(table);
 	const rows: string[][] = [];
-	for (let r = 0; r < source.rows.length; r++) {
-		const row = source.rows[r];
+	for (let r = 0; r < table.rows.length; r++) {
+		const row = table.rows[r];
 		const cells: string[] = [];
-		for (let c = 0; c < row.cells.length; c++) cells.push(row.cells[c].textContent ?? '');
+		for (let c = 0; c < row.cells.length; c++) cells.push(cellPlainText(row.cells[c]));
 		rows.push(cells);
 	}
 	return rows;
@@ -265,26 +300,28 @@ function enclosingTable(element: HTMLElement): HTMLTableElement | null {
 	return null;
 }
 
-function directHandle(cell: HTMLElement): HTMLElement | null {
-	for (let i = 0; i < cell.children.length; i++) {
-		const child = cell.children[i];
-		if (child.classList.contains('table-column-resizer')) return child as HTMLElement;
-	}
-	return null;
+function handlesInCell(cell: HTMLElement): HTMLElement[] {
+	const found = cell.querySelectorAll('.table-column-resizer');
+	const handles: HTMLElement[] = [];
+	for (let i = 0; i < found.length; i++) handles.push(found[i] as HTMLElement);
+	return handles;
 }
 
-/** Header handles match the columns. The last column has none. */
+/** Header handles match the columns. The last column has none. Exactly one handle, and it is a direct child so the next cell cannot cover it. */
 function handlesLookRight(table: HTMLTableElement): boolean {
 	const header = table.rows[0];
 	if (!header) return false;
 	const last = header.cells.length - 1;
 	for (let i = 0; i < header.cells.length; i++) {
-		const handle = directHandle(header.cells[i]);
+		const handles = handlesInCell(header.cells[i]);
 		if (i === last) {
-			if (handle) return false;
+			if (handles.length) return false;
 			continue;
 		}
-		if (!handle) return false;
+		if (handles.length !== 1) return false;
+		const handle = handles[0];
+		if (handle.parentElement !== header.cells[i]) return false;
+		if (header.cells[i].lastElementChild !== handle) return false;
 		if (handle.getAttribute('data-col') !== String(i)) return false;
 	}
 	return true;
@@ -357,10 +394,14 @@ export default class TableColumnResizerPlugin extends Plugin {
 		this.settings = normalizeLoadedSettings(data.settings);
 		this.tableWidths = data.tableWidths ?? {};
 		this.tableSlots = data.tableSlots ?? {};
-		const removedWidths = this.pruneStaleWidths();
-		if (removedWidths || widthLimitsWereRepaired(data.settings, this.settings)) {
+		if (widthLimitsWereRepaired(data.settings, this.settings)) {
 			await this.saveSettings();
 		}
+		// The file index is empty while the vault is still opening. Pruning then
+		// treats every note as deleted and writes `"tableWidths": {}`.
+		this.app.workspace.onLayoutReady(() => {
+			if (this.pruneStaleWidths()) void this.persist();
+		});
 
 		this.registerMarkdownPostProcessor((element, context) => {
 			this.processTables(element, context);
@@ -436,16 +477,21 @@ export default class TableColumnResizerPlugin extends Plugin {
 		const last = headerRow.cells.length - 1;
 		for (let i = 0; i < headerRow.cells.length; i++) {
 			const cell = headerRow.cells[i];
-			const existing = directHandle(cell);
+			const found = handlesInCell(cell);
 			if (i === last) {
-				existing?.remove();
+				found.forEach((handle) => handle.remove());
 				continue;
 			}
+			// Live Preview sometimes wraps the first handle into the cell body.
+			// Drop the extras and lift the remaining one back onto the cell.
+			for (let extra = 1; extra < found.length; extra++) found[extra].remove();
+			const existing = found[0];
 			if (
 				existing &&
 				existing.getAttribute('data-col') === String(i) &&
 				existing.getAttribute('data-source-path') === sourcePath
 			) {
+				cell.appendChild(existing);
 				continue;
 			}
 			existing?.remove();
@@ -470,10 +516,15 @@ export default class TableColumnResizerPlugin extends Plugin {
 			};
 			handle.addEventListener('mousedown', swallow);
 			handle.addEventListener('click', swallow);
+			// Stay above the cell editor Obsidian injects while the widget remains rendered.
+			cell.appendChild(handle);
 		}
 	}
 
 	applySavedWidths(table: HTMLTableElement, sourcePath: string) {
+		// A widget mid-rebuild has no cell text. Migrating or clearing now
+		// would park the widths on a throwaway id, then the next save could drop them.
+		if (normalizedCellsContent(cellGrid(table), '') === '') return;
 		const stableId = this.getTableId(table, sourcePath);
 		const legacyId = buildTableId(tableAsIdSource(table), sourcePath);
 		const resolved = resolveTableWidths(
@@ -487,9 +538,8 @@ export default class TableColumnResizerPlugin extends Plugin {
 		if (resolved.changed) void this.persist();
 		const widths = resolved.widths;
 		if (!widths) {
-			// The widget element can be reused for a different table. Drop widths
-			// we painted earlier so the new table is not stuck with them.
-			if (table.hasAttribute('data-column-widths')) this.clearColumnWidths(table);
+			// Do not clear pixels or stored widths here. A render that cannot see
+			// an inline width used to wipe the map on the next save.
 			return;
 		}
 
@@ -599,12 +649,14 @@ export default class TableColumnResizerPlugin extends Plugin {
 		if (table) clearLivePreviewSelection(table);
 		this.suppressClickAfterDrag(doc, table);
 		this.endResize();
+		if (moved && column >= 0 && width > 0 && tableId) {
+			// Record the drag even when the rebuilt cells have no inline width yet.
+			commitColumnWidth(this.tableWidths, tableId, column, Math.round(width));
+		}
 		if (table) {
 			void this.saveWidths(table, sourcePath);
-		} else if (moved && tableId && column >= 0 && width > 0) {
-			// The widget was swapped for Markdown source mid-drag. Keep the
-			// width in plugin data; the note is not modified.
-			void this.saveDraggedColumn(tableId, column, width);
+		} else if (moved && tableId) {
+			void this.persist();
 		}
 	};
 
@@ -706,13 +758,19 @@ export default class TableColumnResizerPlugin extends Plugin {
 	async saveWidths(table: HTMLTableElement, sourcePath: string) {
 		const tableId = this.getTableId(table, sourcePath);
 		const headerRow = table.rows[0];
-		if (!headerRow) return;
+		if (!headerRow) {
+			await this.persist();
+			return;
+		}
 
+		const cols = columnElements(table);
 		const measured: Array<{ index: number; styleWidth: string }> = [];
 		Array.from(headerRow.cells).forEach((cell) => {
-			measured.push({ index: cell.cellIndex, styleWidth: cell.style.width });
+			const painted = paintedWidth(cell) || (cols[cell.cellIndex] ? paintedWidth(cols[cell.cellIndex]) : '');
+			measured.push({ index: cell.cellIndex, styleWidth: painted });
 		});
-		storeColumnWidths(this.tableWidths, tableId, columnWidthsFromStyles(measured));
+		const merged = mergeMeasuredWidths(this.tableWidths[tableId], columnWidthsFromStyles(measured));
+		if (merged) this.tableWidths[tableId] = merged;
 		await this.persist();
 	}
 
@@ -779,6 +837,7 @@ export default class TableColumnResizerPlugin extends Plugin {
 
 	/** Drop saved widths for files that no longer exist, and cap entries per file. */
 	private pruneStaleWidths(): boolean {
+		if (this.app.vault.getMarkdownFiles().length === 0) return false;
 		const ids = Object.keys(this.tableWidths);
 		const idsByFile = new Map<string, string[]>();
 		for (const id of ids) {

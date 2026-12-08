@@ -7,6 +7,7 @@ import {
 	commitColumnWidth,
 	isLivePreviewTableWidget,
 	isSeparatorRow,
+	mergeMeasuredWidths,
 	normalizedCellsContent,
 	planTableSession,
 	resolveTableWidths,
@@ -162,6 +163,16 @@ test('empty live preview chrome keeps the raw text content', () => {
 	const live = tableWithChrome('NameAge', '');
 	assert.equal(tableContentForId(live), 'NameAge');
 	assert.equal(buildTableId(live, 'a.md'), legacyTableId('NameAge', 'a.md'));
+});
+
+test('an empty measurement does not wipe saved widths', () => {
+	const existing = { 0: 248, 1: 120 };
+	assert.deepEqual(mergeMeasuredWidths(existing, null), existing);
+	assert.deepEqual(mergeMeasuredWidths(existing, columnWidthsFromStyles([{ index: 0, styleWidth: '' }])), existing);
+	assert.deepEqual(mergeMeasuredWidths(existing, { 0: 386 }), { 0: 386, 1: 120 });
+	const store: WidthStore = { 'note.md::abc': existing };
+	storeColumnWidths(store, 'note.md::abc', null);
+	assert.deepEqual(store['note.md::abc'], existing);
 });
 
 test('column width clamps to the configured limits', () => {

@@ -51,6 +51,7 @@ git clone https://github.com/bubble-wu/obsidian-table-column-resizer.git
 cd obsidian-table-column-resizer
 npm install
 npm run build   # outputs main.js
+node scripts/e2e/run.mjs   # optional: Obsidian 1.15.1 GUI test, see scripts/e2e/README.md
 ```
 
 ## Usage

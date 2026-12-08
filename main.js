@@ -159,11 +159,17 @@ function columnWidthsFromStyles(cells) {
   }
   return Object.keys(widths).length === 0 ? null : widths;
 }
-function storeColumnWidths(store, tableId, widths) {
-  if (!widths)
-    delete store[tableId];
-  else
-    store[tableId] = widths;
+function mergeMeasuredWidths(existing, measured) {
+  if (!measured)
+    return existing;
+  const next = {};
+  if (existing) {
+    for (const key of Object.keys(existing))
+      next[Number(key)] = existing[Number(key)];
+  }
+  for (const key of Object.keys(measured))
+    next[Number(key)] = measured[Number(key)];
+  return Object.keys(next).length === 0 ? existing : next;
 }
 function commitColumnWidth(store, tableId, columnIndex, width) {
   const prev = store[tableId];
@@ -426,6 +432,27 @@ function applyColumnBox(el, px, styles) {
   }
   setElementCss(el, styles);
 }
+function paintedWidth(el) {
+  const variable = el.style.getPropertyValue(COLUMN_WIDTH_VAR).trim();
+  if (variable)
+    return variable;
+  return el.style.width;
+}
+function columnElements(table) {
+  for (let i = 0; i < table.children.length; i++) {
+    const child = table.children[i];
+    if (child.tagName !== "COLGROUP")
+      continue;
+    const cols = [];
+    for (let c = 0; c < child.children.length; c++) {
+      const col = child.children[c];
+      if (col.tagName === "COL")
+        cols.push(col);
+    }
+    return cols;
+  }
+  return [];
+}
 function clearColumnBox(el) {
   el.classList.remove("table-column-width");
   el.style.removeProperty(COLUMN_WIDTH_VAR);
@@ -460,27 +487,32 @@ function ensureColumnElements(table) {
   }
   return cols;
 }
-function tableWithoutChrome(table) {
-  if (!table.querySelector(TABLE_CHROME_SELECTOR))
-    return table;
-  const clone = table.cloneNode(true);
-  if (clone.nodeType !== Node.ELEMENT_NODE || clone.tagName !== "TABLE")
-    return table;
-  const copy = clone;
-  const chrome = copy.querySelectorAll(TABLE_CHROME_SELECTOR);
-  for (let i = 0; i < chrome.length; i++)
-    chrome[i].remove();
-  return copy;
+function cellPlainText(cell) {
+  var _a, _b;
+  const wrappers = cell.querySelectorAll(".table-cell-wrapper");
+  if (wrappers.length > 0) {
+    const visible = [];
+    for (let i = 0; i < wrappers.length; i++) {
+      const wrapper = wrappers[i];
+      if (wrapper.style.display === "none")
+        continue;
+      visible.push(wrapper);
+    }
+    const pool = visible.length > 0 ? visible : [wrappers[wrappers.length - 1]];
+    const editor = pool.find((wrapper) => wrapper.querySelector(".cm-content"));
+    return (_a = (editor != null ? editor : pool[pool.length - 1]).textContent) != null ? _a : "";
+  }
+  const clone = cell.cloneNode(true);
+  clone.querySelectorAll(`.table-column-resizer, ${TABLE_CHROME_SELECTOR}`).forEach((node) => node.remove());
+  return (_b = clone.textContent) != null ? _b : "";
 }
 function cellGrid(table) {
-  var _a;
-  const source = tableWithoutChrome(table);
   const rows = [];
-  for (let r = 0; r < source.rows.length; r++) {
-    const row = source.rows[r];
+  for (let r = 0; r < table.rows.length; r++) {
+    const row = table.rows[r];
     const cells = [];
     for (let c = 0; c < row.cells.length; c++)
-      cells.push((_a = row.cells[c].textContent) != null ? _a : "");
+      cells.push(cellPlainText(row.cells[c]));
     rows.push(cells);
   }
   return rows;
@@ -507,13 +539,12 @@ function enclosingTable(element) {
   }
   return null;
 }
-function directHandle(cell) {
-  for (let i = 0; i < cell.children.length; i++) {
-    const child = cell.children[i];
-    if (child.classList.contains("table-column-resizer"))
-      return child;
-  }
-  return null;
+function handlesInCell(cell) {
+  const found = cell.querySelectorAll(".table-column-resizer");
+  const handles = [];
+  for (let i = 0; i < found.length; i++)
+    handles.push(found[i]);
+  return handles;
 }
 function handlesLookRight(table) {
   const header = table.rows[0];
@@ -521,13 +552,18 @@ function handlesLookRight(table) {
     return false;
   const last = header.cells.length - 1;
   for (let i = 0; i < header.cells.length; i++) {
-    const handle = directHandle(header.cells[i]);
+    const handles = handlesInCell(header.cells[i]);
     if (i === last) {
-      if (handle)
+      if (handles.length)
         return false;
       continue;
     }
-    if (!handle)
+    if (handles.length !== 1)
+      return false;
+    const handle = handles[0];
+    if (handle.parentElement !== header.cells[i])
+      return false;
+    if (header.cells[i].lastElementChild !== handle)
       return false;
     if (handle.getAttribute("data-col") !== String(i))
       return false;
@@ -624,10 +660,13 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
         clearLivePreviewSelection(table);
       this.suppressClickAfterDrag(doc, table);
       this.endResize();
+      if (moved && column >= 0 && width > 0 && tableId) {
+        commitColumnWidth(this.tableWidths, tableId, column, Math.round(width));
+      }
       if (table) {
         void this.saveWidths(table, sourcePath);
-      } else if (moved && tableId && column >= 0 && width > 0) {
-        void this.saveDraggedColumn(tableId, column, width);
+      } else if (moved && tableId) {
+        void this.persist();
       }
     };
   }
@@ -638,10 +677,13 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     this.settings = normalizeLoadedSettings(data.settings);
     this.tableWidths = (_a = data.tableWidths) != null ? _a : {};
     this.tableSlots = (_b = data.tableSlots) != null ? _b : {};
-    const removedWidths = this.pruneStaleWidths();
-    if (removedWidths || widthLimitsWereRepaired(data.settings, this.settings)) {
+    if (widthLimitsWereRepaired(data.settings, this.settings)) {
       await this.saveSettings();
     }
+    this.app.workspace.onLayoutReady(() => {
+      if (this.pruneStaleWidths())
+        void this.persist();
+    });
     this.registerMarkdownPostProcessor((element, context) => {
       this.processTables(element, context);
     });
@@ -707,12 +749,16 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
     const last = headerRow.cells.length - 1;
     for (let i = 0; i < headerRow.cells.length; i++) {
       const cell = headerRow.cells[i];
-      const existing = directHandle(cell);
+      const found = handlesInCell(cell);
       if (i === last) {
-        existing == null ? void 0 : existing.remove();
+        found.forEach((handle2) => handle2.remove());
         continue;
       }
+      for (let extra = 1; extra < found.length; extra++)
+        found[extra].remove();
+      const existing = found[0];
       if (existing && existing.getAttribute("data-col") === String(i) && existing.getAttribute("data-source-path") === sourcePath) {
+        cell.appendChild(existing);
         continue;
       }
       existing == null ? void 0 : existing.remove();
@@ -734,9 +780,12 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
       };
       handle.addEventListener("mousedown", swallow);
       handle.addEventListener("click", swallow);
+      cell.appendChild(handle);
     }
   }
   applySavedWidths(table, sourcePath) {
+    if (normalizedCellsContent(cellGrid(table), "") === "")
+      return;
     const stableId = this.getTableId(table, sourcePath);
     const legacyId = buildTableId(tableAsIdSource(table), sourcePath);
     const resolved = resolveTableWidths(
@@ -751,8 +800,6 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
       void this.persist();
     const widths = resolved.widths;
     if (!widths) {
-      if (table.hasAttribute("data-column-widths"))
-        this.clearColumnWidths(table);
       return;
     }
     table.setAttribute("data-column-widths", "true");
@@ -911,13 +958,19 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
   async saveWidths(table, sourcePath) {
     const tableId = this.getTableId(table, sourcePath);
     const headerRow = table.rows[0];
-    if (!headerRow)
+    if (!headerRow) {
+      await this.persist();
       return;
+    }
+    const cols = columnElements(table);
     const measured = [];
     Array.from(headerRow.cells).forEach((cell) => {
-      measured.push({ index: cell.cellIndex, styleWidth: cell.style.width });
+      const painted = paintedWidth(cell) || (cols[cell.cellIndex] ? paintedWidth(cols[cell.cellIndex]) : "");
+      measured.push({ index: cell.cellIndex, styleWidth: painted });
     });
-    storeColumnWidths(this.tableWidths, tableId, columnWidthsFromStyles(measured));
+    const merged = mergeMeasuredWidths(this.tableWidths[tableId], columnWidthsFromStyles(measured));
+    if (merged)
+      this.tableWidths[tableId] = merged;
     await this.persist();
   }
   /** Persist one column when the rendered table is already gone. Does not touch the note. */
@@ -982,6 +1035,8 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
   }
   /** Drop saved widths for files that no longer exist, and cap entries per file. */
   pruneStaleWidths() {
+    if (this.app.vault.getMarkdownFiles().length === 0)
+      return false;
     const ids = Object.keys(this.tableWidths);
     const idsByFile = /* @__PURE__ */ new Map();
     for (const id of ids) {

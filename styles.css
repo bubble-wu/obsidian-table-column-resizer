@@ -4,11 +4,14 @@
 .table-column-resizer {
 	position: absolute;
 	top: 0;
-	right: -4px;
-	width: 8px;
+	/* Inside the cell. A handle that hangs into the next cell is covered by it,
+	   so the border looks draggable and the cursor never changes. */
+	right: 0;
+	width: 10px;
 	height: 100%;
 	cursor: col-resize;
-	z-index: 30;
+	pointer-events: auto;
+	z-index: 40;
 	opacity: 0;
 	transition: opacity 0.15s ease;
 	background: linear-gradient(
@@ -26,6 +29,13 @@
 /* The header cell hosting a handle needs a positioning context. */
 table[data-resizable] th {
 	position: relative;
+	z-index: 1;
+}
+
+/* The next header cell paints above a handle that belongs to the previous one
+   unless the hovered cell is lifted. */
+table[data-resizable] th:hover {
+	z-index: 4;
 }
 
 /*
@@ -67,8 +77,7 @@ table[data-column-widths] :is(col, th, td).table-column-width {
 
 /* Reveal the handle on cell hover, handle hover, and while dragging. */
 table[data-resizable] th:hover .table-column-resizer,
-.table-column-resizer:hover,
-.table-column-resizer:active {
+.table-column-resizer:hover {
 	opacity: 1;
 }
 

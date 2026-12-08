@@ -1,0 +1,6 @@
+{
+	"name": "table-column-resizer-e2e",
+	"private": true,
+	"type": "module",
+	"description": "Drives Obsidian 1.15.1 with real pointer input. Not part of CI."
+}

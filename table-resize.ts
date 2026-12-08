@@ -186,7 +186,7 @@ export interface WidthStore {
 	[tableId: string]: ColumnWidths;
 }
 
-/** Header cells that have an inline width, in column order. Empty means "forget this table". */
+/** Header cells that have a painted width, in column order. Empty means "nothing new to record". */
 export function columnWidthsFromStyles(cells: Array<{ index: number; styleWidth: string }>): ColumnWidths | null {
 	const widths: ColumnWidths = {};
 	for (const cell of cells) {
@@ -197,9 +197,24 @@ export function columnWidthsFromStyles(cells: Array<{ index: number; styleWidth:
 	return Object.keys(widths).length === 0 ? null : widths;
 }
 
+/**
+ * Keep every previously saved column. Measured columns replace their own entry.
+ * An empty measurement does not remove the table: a rebuild often has no inline
+ * width yet, and deleting here is what wiped data.json.
+ */
+export function mergeMeasuredWidths(existing: ColumnWidths | undefined, measured: ColumnWidths | null): ColumnWidths | undefined {
+	if (!measured) return existing;
+	const next: ColumnWidths = {};
+	if (existing) {
+		for (const key of Object.keys(existing)) next[Number(key)] = existing[Number(key)];
+	}
+	for (const key of Object.keys(measured)) next[Number(key)] = measured[Number(key)];
+	return Object.keys(next).length === 0 ? existing : next;
+}
+
 export function storeColumnWidths(store: WidthStore, tableId: string, widths: ColumnWidths | null): void {
-	if (!widths) delete store[tableId];
-	else store[tableId] = widths;
+	if (!widths) return;
+	store[tableId] = widths;
 }
 
 /** Merge one dragged column into the stored map. Other columns and the note are left alone. */
