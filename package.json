@@ -1,11 +1,12 @@
 {
 	"name": "obsidian-table-column-resizer",
-	"version": "1.1.2",
-	"description": "Drag to resize table columns in Obsidian reading view",
+	"version": "1.2.0",
+	"description": "Drag to resize table columns in Obsidian reading view and Live Preview",
 	"main": "main.js",
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
 		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"test": "node scripts/run-tests.mjs && node scripts/verify-table-id.js",
 		"lint": "eslint . --max-warnings 0"
 	},
 	"keywords": [
@@ -18,6 +19,8 @@
 	"author": "bubble",
 	"license": "MIT",
 	"devDependencies": {
+		"@codemirror/state": "6.5.0",
+		"@codemirror/view": "6.38.6",
 		"@types/node": "^20.11.0",
 		"esbuild": "0.17.3",
 		"eslint": "^9.39.5",

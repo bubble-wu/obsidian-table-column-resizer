@@ -8,6 +8,7 @@ export default defineConfig([
 		"main.js",
 		"esbuild.config.mjs",
 		"scripts/**",
+		"tests/**",
 	]),
 	...obsidianmd.configs.recommended,
 	{

@@ -1,6 +1,7 @@
 const fs = require('fs');
 
-// 旧 1.0.3 构建产物中的 getTableId（照抄 vault main.js 第 170-178 行）
+// 旧 1.0.3 / 1.1.2 构建产物中的 getTableId。纯文本表格的 id 必须保持不变，
+// 否则已经保存的列宽会失效。
 function oldGetTableId(table, sourcePath) {
 	const content = table.textContent != null ? table.textContent : '';
 	let hash = 5381;
@@ -10,19 +11,38 @@ function oldGetTableId(table, sourcePath) {
 	return `${sourcePath}::${hash.toString(36)}`;
 }
 
-// 新构建产物中的 getTableId（从 main.js 原文截取，保证和实际发布行为一致）
+function extractFunction(src, name) {
+	const signature = `function ${name}(`;
+	const start = src.indexOf(signature);
+	if (start < 0) return null;
+	const open = src.indexOf('{', start);
+	let depth = 0;
+	for (let i = open; i < src.length; i++) {
+		const ch = src[i];
+		if (ch === '{') depth++;
+		else if (ch === '}') {
+			depth--;
+			if (depth === 0) return src.slice(start, i + 1);
+		}
+	}
+	return null;
+}
+
 const newSrc = fs.readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
-const m = newSrc.match(/getTableId\(table, sourcePath\) \{[\s\S]*?\n\t\}/)
-	|| newSrc.match(/getTableId\(table, sourcePath\) \{[\s\S]*?\n  \}/);
-if (!m) {
-	console.log('FAIL: 未能在新 main.js 中定位 getTableId');
+const selectorAt = newSrc.indexOf('var TABLE_CHROME_SELECTOR');
+const selectorEnd = selectorAt === -1 ? -1 : newSrc.indexOf(';', selectorAt);
+const tableContentForId = extractFunction(newSrc, 'tableContentForId');
+const buildTableIdSrc = extractFunction(newSrc, 'buildTableId');
+if (selectorAt === -1 || !tableContentForId || !buildTableIdSrc) {
+	console.log('FAIL: 未能在新 main.js 中定位 buildTableId');
 	process.exit(1);
 }
-const newGetTableId = new Function(
-	'table',
-	'sourcePath',
-	m[0].replace(/^getTableId\(table, sourcePath\) \{/, '').replace(/\}$/, '') + '\nreturn `${sourcePath}::${hash.toString(36)}`;'
-);
+// buildTableId stays the 1.1.2 raw-text id so saved widths can be migrated.
+// The stable id (trimmed cells) is covered by the unit tests.
+
+const buildTableId = new Function(
+	`${newSrc.slice(selectorAt, selectorEnd + 1)}\n${tableContentForId}\n${buildTableIdSrc}\nreturn buildTableId;`
+)();
 
 const samples = [
 	{ textContent: 'Name|Age\nAlice|30', sourcePath: 'notes/test.md' },
@@ -35,7 +55,7 @@ const samples = [
 let ok = true;
 for (const s of samples) {
 	const a = oldGetTableId(s, s.sourcePath);
-	const b = newGetTableId(s, s.sourcePath);
+	const b = buildTableId(s, s.sourcePath);
 	const mark = a === b ? 'PASS' : 'FAIL';
 	if (a !== b) ok = false;
 	console.log(mark, JSON.stringify(a), a === b ? '==' : '!=', JSON.stringify(b));

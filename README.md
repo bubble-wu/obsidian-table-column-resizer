@@ -28,7 +28,7 @@ Your notes stay **standard Markdown pipe tables**. Nothing is embedded in your n
 - **Drag to resize**: grab a column edge in the header row and drag
 - **Mouse & touch**: pointer-event based, works with mouse, touch and stylus
 - **Persistent**: widths are saved per table and restored across restarts
-- **Reading view**: works in reading view (Live Preview support is planned)
+- **Reading view and Live Preview**: drag columns in either mode. Widths saved in one show up in the other
 - **Customizable limits**: set a minimum and maximum column width
 - **Theme friendly**: styles are scoped to the resize handle and don't fight your theme
 
@@ -51,6 +51,7 @@ git clone https://github.com/bubble-wu/obsidian-table-column-resizer.git
 cd obsidian-table-column-resizer
 npm install
 npm run build   # outputs main.js
+node scripts/e2e/run.mjs   # optional: Obsidian 1.15.1 GUI test, see scripts/e2e/README.md
 ```
 
 ## Usage
@@ -62,9 +63,9 @@ npm run build   # outputs main.js
    | John | 25  | NYC  | Software developer |
    | Jane | 30  | LA   | Product manager |
    ```
-2. Switch to reading view (`Cmd/Ctrl + E`)
-3. Drag the right edge of a header cell (except the last column) to resize that column. With a mouse, hover over the header cell to reveal the handle; with touch or a stylus, press and drag the same edge.
-4. Widths are saved when you finish dragging, and restored the next time the table is rendered.
+2. Open the note in reading view (`Cmd/Ctrl + E`) or Live Preview
+3. Drag the right edge of a header cell (except the last column) to resize that column. With a mouse, hover over the header cell to reveal the handle; with touch or a stylus, press and drag the same edge. In Live Preview, drag the handle on the rendered table. Clicking a cell still edits the table; while the table is shown as Markdown source, the handles are hidden and return when it renders again
+4. Widths are saved when you finish dragging, and restored the next time the table is rendered, in either mode
 
 ## Settings
 
@@ -74,15 +75,14 @@ npm run build   # outputs main.js
 | Minimum column width | 50px | Smallest allowed column width |
 | Maximum column width | 500px | Largest allowed column width |
 
-Widths are keyed by note path + table content: they survive restarts and edits elsewhere in the note, and reset if the table's content changes.
+Widths are keyed by note path and the table's cell text. Spaces used to line the pipes up, and the dashes in the separator row, are ignored. Editing a cell keeps that table's widths; a different table does not reuse them. Widths saved by older versions of the plugin still apply.
 
-Turning resizing on puts handles back on tables already open in reading view and restores their saved widths. Turning it off removes those handles immediately.
+Turning resizing on puts handles back on tables already open in reading view and Live Preview and restores their saved widths. Turning it off removes those handles immediately.
 
 Minimum and maximum width must be positive whole numbers of pixels. The minimum cannot exceed the maximum: if you set one past the other, the other limit is adjusted to match.
 
 ## Known limitations
 
-- Reading view only — Live Preview is not supported yet (planned)
 - The last column has no resize handle and cannot be resized directly
 - Tables with identical rendered text content in the same note share their saved widths
 - Merged cells are not supported. `colspan` and `rowspan` are ignored, and a width is applied by cell index (the cell at that position in each row), not by visual column slot

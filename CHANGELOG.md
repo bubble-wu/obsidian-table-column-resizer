@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.2.0] - 2026-12-07
+
+### Added
+- Drag to resize table columns in Live Preview. Widths saved in reading view apply in Live Preview and the other way around. Notes stay plain Markdown pipe tables; widths are still stored in plugin data
+- While the cursor is inside a table and Obsidian shows the Markdown source, resize handles are hidden. They come back, with the saved widths, when the table renders again
+
+### Fixed
+- Column widths survive Live Preview cell edits, including undo. The table id ignores cell padding and alignment-row dashes, and a width saved for a table stays with that table when inline editing changes its text. Widths saved by 1.1.2 still apply
+- A column dragged to the minimum width renders at least that wide, in Live Preview and reading view
+- Dragging a Live Preview resize handle does not leave a table cell selected
+- Saving a drag no longer deletes every stored width when the rebuilt table has no inline cell width. A drag only updates the column that moved. Reloading no longer drops saved widths while the vault file list is still empty
+- Live Preview and reading view use the same table id when a cell editor is open. A hidden copy of the previous cell text is not part of the id
+- The resize handle sits inside the header cell and above the next cell, so the column edge stays draggable after the table grows a scrollbar
+
 ## [1.1.2] - 2026-12-06
 
 ### Fixed
