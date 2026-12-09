@@ -636,6 +636,25 @@ async function main() {
 		}
 		pass('reload restores widths in live preview and reading view');
 
+		const keptWidths = JSON.stringify(readWidths(vault));
+		await page.evaluate(async () => {
+			const plugin = app.plugins.plugins['table-column-resizer'];
+			const before = JSON.stringify(plugin.tableWidths);
+			plugin.tableWidths['gone.md::dead'] = { 0: 120 };
+			plugin.tableSlots['gone.md'] = ['gone.md::dead'];
+			const changed = plugin.pruneStaleWidths();
+			if (!changed) throw new Error('prune did not drop the deleted note');
+			await plugin.persist();
+			if (plugin.tableWidths['gone.md::dead'] || plugin.tableSlots['gone.md']) {
+				throw new Error('deleted note widths remained after prune');
+			}
+			if (JSON.stringify(plugin.tableWidths) !== before) throw new Error('prune changed widths for a note that still exists');
+		});
+		const afterPrune = JSON.stringify(readWidths(vault));
+		if (afterPrune.includes('gone.md')) throw new Error(`Deleted note stayed in data.json: ${afterPrune}`);
+		if (afterPrune !== keptWidths) throw new Error(`Prune rewrote live widths. Before ${keptWidths} after ${afterPrune}`);
+		pass('pruning keeps widths for existing notes and drops deleted ones');
+
 		const finalNote = fs.readFileSync(path.join(vault, 'LP Test.md'), 'utf8');
 		if (/<table|table-column|style\s*=/i.test(finalNote)) throw new Error('Final note contains width markup');
 		pass('note file never stores width markup');

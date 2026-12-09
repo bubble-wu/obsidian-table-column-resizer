@@ -561,8 +561,7 @@ function ensureAnchor(table) {
     parent.classList.add(ANCHOR_CLASS);
     return parent;
   }
-  const anchor = parent.ownerDocument.createElement("div");
-  anchor.className = ANCHOR_CLASS;
+  const anchor = parent.createDiv({ cls: ANCHOR_CLASS });
   parent.insertBefore(anchor, table);
   anchor.appendChild(table);
   return anchor;
@@ -1259,8 +1258,6 @@ var TableColumnResizerPlugin = class extends import_obsidian2.Plugin {
   }
   /** Drop saved widths for files that no longer exist, and cap entries per file. */
   pruneStaleWidths() {
-    if (this.app.vault.getMarkdownFiles().length === 0)
-      return false;
     const ids = Object.keys(this.tableWidths);
     const idsByFile = /* @__PURE__ */ new Map();
     for (const id of ids) {
