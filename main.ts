@@ -333,8 +333,7 @@ function ensureAnchor(table: HTMLTableElement): HTMLElement | null {
 		parent.classList.add(ANCHOR_CLASS);
 		return parent;
 	}
-	const anchor = parent.ownerDocument.createElement('div');
-	anchor.className = ANCHOR_CLASS;
+	const anchor = parent.createDiv({ cls: ANCHOR_CLASS });
 	parent.insertBefore(anchor, table);
 	anchor.appendChild(table);
 	return anchor;
@@ -1054,7 +1053,6 @@ export default class TableColumnResizerPlugin extends Plugin {
 
 	/** Drop saved widths for files that no longer exist, and cap entries per file. */
 	private pruneStaleWidths(): boolean {
-		if (this.app.vault.getMarkdownFiles().length === 0) return false;
 		const ids = Object.keys(this.tableWidths);
 		const idsByFile = new Map<string, string[]>();
 		for (const id of ids) {

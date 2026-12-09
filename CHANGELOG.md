@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.3] - 2026-12-09
+
+### Fixed
+- Column widths are applied with selectors that outrank Obsidian's table rules in Live Preview and reading view
+- The fallback table wrapper is created with Obsidian's element helper
+- Startup no longer lists every markdown file before it drops widths for notes that were deleted
+
 ## [1.2.2] - 2026-12-08
 
 ### Fixed

@@ -72,24 +72,28 @@ body.table-resizing .cm-table-widget :is(th, td).is-selected::after {
 
 /*
  * A sized table must not be squeezed back down by the widget or the reading
- * view. `!important` beats Obsidian's table-layout and width rules. The
- * attribute is set only while a drag is active or saved widths are applied.
- * `max-content` keeps a 50px column from rendering narrower than the minimum.
+ * view. These selectors outrank Obsidian's table and cell width rules in
+ * both Live Preview and reading view. The attribute is set only while a drag
+ * is active or saved widths are applied. max-content keeps a 50px column
+ * from rendering narrower than the minimum.
  */
-.markdown-source-view.mod-cm6 .cm-table-widget table[data-column-widths],
-.markdown-reading-view table[data-column-widths],
-.markdown-preview-view table[data-column-widths],
-.markdown-rendered table[data-column-widths] {
-	table-layout: fixed !important;
-	width: max-content !important;
-	max-width: none !important;
+.markdown-source-view.mod-cm6 .cm-embed-block.cm-table-widget .table-column-resizer-anchor table[data-column-widths],
+.markdown-reading-view .markdown-rendered .table-column-resizer-anchor table[data-column-widths],
+.markdown-preview-view.markdown-rendered .table-column-resizer-anchor table[data-column-widths],
+.markdown-rendered .table-column-resizer-anchor.table-column-resizer-anchor table[data-column-widths] {
+	table-layout: fixed;
+	width: max-content;
+	max-width: none;
 }
 
-table[data-column-widths] :is(col, th, td).table-column-width {
+.markdown-source-view.mod-cm6 .cm-embed-block.cm-table-widget table[data-column-widths] :is(col, th, td).table-column-width.table-column-width,
+.markdown-reading-view .markdown-rendered table[data-column-widths] :is(col, th, td).table-column-width.table-column-width,
+.markdown-preview-view.markdown-rendered table[data-column-widths] :is(col, th, td).table-column-width.table-column-width,
+.markdown-rendered .table-column-resizer-anchor table[data-column-widths] :is(col, th, td).table-column-width.table-column-width {
 	box-sizing: border-box;
-	width: var(--table-column-width) !important;
-	min-width: var(--table-column-width) !important;
-	max-width: var(--table-column-width) !important;
+	width: var(--table-column-width);
+	min-width: var(--table-column-width);
+	max-width: var(--table-column-width);
 }
 
 /*
