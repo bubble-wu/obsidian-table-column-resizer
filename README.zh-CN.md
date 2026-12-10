@@ -53,6 +53,8 @@ npm install
 npm run build   # 产出 main.js
 ```
 
+问题反馈、测试与拉取请求见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 使用
 
 1. 在笔记中添加一个 Markdown 表格:
