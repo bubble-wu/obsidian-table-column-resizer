@@ -54,6 +54,8 @@ npm run build   # outputs main.js
 node scripts/e2e/run.mjs   # optional: Obsidian 1.15.1 GUI test, see scripts/e2e/README.md
 ```
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for bug reports, tests, lint, and pull requests.
+
 ## Usage
 
 1. Add a Markdown table to a note:
